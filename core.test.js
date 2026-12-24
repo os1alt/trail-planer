@@ -1,0 +1,69 @@
+// Start: node --test trail-planer/
+const test = require('node:test'), assert = require('node:assert');
+const T = require('./core.js');
+const near = (a, b, e, m) => assert.ok(Math.abs(a - b) <= e, `${m || ''} ${a} statt ${b}`);
+const plane = (grade = 0) => { const nx = 301, ny = 21, z = new Float32Array(nx * ny); for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) z[j * nx + i] = 100 - i * grade; return { nx, ny, cell: 1, x0: 0, y0: 0, z }; };
+const proj = (o = {}) => ({ terrain: plane(o.grade), points: [{ x: 5, y: 10 }, { x: 150, y: 10 }, { x: 290, y: 10 }], features: [], smoothing: 6, width: 2, maxEfh: 1, rider: { mass: 85, cda: 0, crr: 0, v0: 8, vmax: 99 }, ...o });
+const run = p => { const d = T.design(p); return { d, r: T.simulate(d, p.rider, p.maxEfh) }; };
+
+test('Linie: Länge stimmt', () => near(T.design(proj()).length, 285, 0.2));
+test('Energieerhaltung ohne Reibung bergab', () => { const { d, r } = run(proj({ grade: 0.1 })); near(r.vEnd, Math.sqrt(64 + 2 * T.G * (d.z[0] - d.z[d.n - 1])), 0.01); });
+test('Rollwiderstand bremst in der Ebene', () => { const { d, r } = run(proj({ rider: { mass: 85, cda: 0, crr: 0.01, v0: 10, vmax: 99 } })); near(r.vEnd, Math.sqrt(100 - 2 * 0.01 * T.G * d.length), 0.01); });
+test('Flug entspricht der Wurfparabel', () => {
+  // Table mit gleich hoher Landekante, gerade so lang wie der Wurf
+  const p = proj({ features: [{ type: 'table', s: 100, h: 1, angle: 30, gap: 5, hl: 1, landing: 25 }] }), d = T.design(p), ft = d.feats[0], v = 7.6;
+  const f = T.flight(d, ft, v, p.rider), a = Math.PI / 6, x = f.dist;
+  near(f.launch, 30, 0.01);
+  const z = x * Math.tan(a) - T.G * x * x / (2 * v * v * Math.cos(a) ** 2);
+  near(T.zAt(d, f.s) - d.z[ft.i0], z, 0.03, 'Landehöhe');
+  near(f.air, x / (v * Math.cos(a)), 0.01, 'Airtime');
+});
+test('Fallhöhe: flaches Auftreffen entspricht dem Höhenunterschied', () => {
+  const p = proj({ features: [{ type: 'drop', s: 100, h: 1, angle: 0, gap: 20, hl: 0.5, landing: 20 }] }), d = T.design(p);
+  near(T.flight(d, d.feats[0], 5, p.rider).efh, 1, 0.03);
+});
+test('Zu langsam = zu kurz, Tempofenster enthält gültige Tempi', () => {
+  const p = proj({ features: [{ type: 'double', s: 100, h: 1, angle: 28, gap: 4, hl: 1, landing: 24 }] }), d = T.design(p), ft = d.feats[0];
+  assert.equal(T.verdict(ft, T.flight(d, ft, 4, p.rider), 1), 'short');
+  const w = T.speedWindow(d, ft, p.rider, 1);
+  assert.ok(w && w.lo < w.hi);
+  assert.equal(T.verdict(ft, T.flight(d, ft, (w.lo + w.hi) / 2, p.rider), 1), 'ok');
+});
+test('fitGap liefert einen passenden Sprung', () => {
+  const p = proj({ grade: 0.05, features: [{ type: 'table', s: 100, h: 1, angle: 28, gap: 15, hl: 1, landing: 24 }] });
+  assert.equal(run(p).r.jumps[0].status, 'short');
+  p.features[0].gap = T.fitGap(p, 0);
+  assert.equal(run(p).r.jumps[0].status, 'ok');
+});
+test('Kurvenradius', () => {
+  const pts = []; for (let k = 0; k <= 12; k++) pts.push({ x: 50 + 8 * Math.cos(k * Math.PI / 12), y: 10 + 8 * Math.sin(k * Math.PI / 12) });
+  const { d, r } = run(proj({ points: pts })), c = T.corners(d, r);
+  assert.equal(c.length, 1); assert.equal(c[0].side, 'links'); 
+  // An den Enden wird die Spline-Kurve wirklich enger, daher nur den Innenbereich gegen den Kreis prüfen.
+  for (let i = 40; i < d.n - 40; i++) near(T.radiusAt(d, i), 8, 0.1);
+  near(c[0].bank, Math.atan(64 / T.G / c[0].r) * 180 / Math.PI, 0.5);
+});
+test('Massen: ebene Strecke ohne Bauwerk = 0, Roller = Handrechnung', () => {
+  const p = proj(); let m = T.sections(p, T.design(p)); near(m.cut + m.fill, 0, 0.01);
+  p.features = [{ type: 'roller', s: 100, h: 0.5, gap: 6 }]; m = T.sections(p, T.design(p), 0.1);
+  // Breite*∫h + Böschungen 1,25*∫h², mit ∫h = hL/2, ∫h² = 3h²L/8
+  near(m.fill, 2 * 1.5 + 1.25 * 3 * 0.25 * 6 / 8, 0.45);
+});
+test('ASC-Import: Nordzeile zuerst, Lücken gefüllt', () => {
+  const t = T.parseTerrain('ncols 3\nnrows 2\nxllcorner 1000\nyllcorner 2000\ncellsize 2\nNODATA_value -9999\n1 2 3\n4 -9999 6\n');
+  assert.deepEqual([...t.z], [4, 4, 6, 1, 2, 3]); assert.equal(t.x0, 1001); assert.equal(t.filled, 1);
+});
+test('XYZ-Import in beliebiger Reihenfolge, Fehler bei Punktwolke', () => {
+  const t = T.parseTerrain('500000.5 5400001.5 7\n500001.5 5400001.5 8\n500000.5 5400000.5 5\n500001.5 5400000.5 6\n');
+  assert.deepEqual([...t.z], [5, 6, 7, 8]); assert.equal(t.cell, 1);
+  assert.throws(() => T.parseTerrain('Hallo\nWelt'));
+});
+test('Kacheln zusammensetzen', () => {
+  const g = x0 => ({ nx: 2, ny: 2, cell: 1, x0, y0: 0, z: new Float32Array([x0, x0 + 1, x0, x0 + 1]) }), t = T.mergeGrids([g(12), g(10)]);
+  assert.deepEqual([...t.z], [10, 11, 12, 13, 10, 11, 12, 13]); assert.equal(t.x0, 10);
+});
+test('Abgleich findet den Rollwiderstand wieder', () => {
+  const p = proj({ grade: 0.08, rider: { mass: 85, cda: 0.5, crr: 0.04, v0: 6, vmax: 99 } }), { d, r } = run(p);
+  const m = []; for (let i = 0; i < d.n; i += 50) m.push({ i, v: r.speed[i] });
+  near(T.calibrate(d, { ...p.rider, crr: 0.02 }, 1, m).crr, 0.04, 0.003);
+});

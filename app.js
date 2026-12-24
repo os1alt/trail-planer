@@ -1,0 +1,481 @@
+// Oberfläche des Trail-Planers. Rechnen passiert in core.js und gpx.js.
+{
+  'use strict';
+  const T = Trail, $ = id => document.getElementById(id), DS = T.DS;
+  const num = (v, n = 1) => Number.isFinite(v) ? v.toLocaleString('de-DE', { minimumFractionDigits: n, maximumFractionDigits: n }) : '–';
+  const kmh = v => num(v * 3.6, 0) + ' km/h';
+  const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+  const css = n => { const e = $('hint'), o = e.style.outlineColor; e.style.outlineColor = `var(${n})`; const c = getComputedStyle(e).outlineColor; e.style.outlineColor = o; return c; };
+  const VERDICT = { ok: 'passt', short: 'zu kurz', long: 'zu weit', hard: 'harte Landung' };
+
+  let P, D = null, S = null, slow = null, fast = null, SEC = null, windows = new Map(), measured = [];
+  let sel = -1, mode = 'move', view = 'map', cursor = null, rideT = null, glv = null, glDirty = true, glFresh = true;
+  const past = [], future = [];
+
+  // ---------- Projekt ----------
+  function demo() {
+    const p = { name: 'Beispiel-Trail', terrain: { ...T.demoTerrain(), demo: true }, smoothing: 8, width: 1.8, maxEfh: 1, rider: { mass: 85, cda: 0.55, crr: 0.035, v0: 4, vmax: 10 }, measured: [], features: [],
+      points: [[62, 212], [60, 190], [64, 165], [72, 142], [88, 126], [94, 112], [80, 100], [58, 92], [46, 78], [54, 62], [62, 40], [64, 12]].map(([x, y]) => ({ x, y })) };
+    p.features = [{ type: 'roller', s: 22, ...T.DEFAULTS.roller }, { type: 'table', s: 48, ...T.DEFAULTS.table }, { type: 'drop', s: 134, ...T.DEFAULTS.drop }, { type: 'double', s: 192, ...T.DEFAULTS.double }];
+    p.features.forEach((f, i) => { if (f.type !== 'roller') f.gap = T.fitGap(p, i) ?? f.gap; });
+    return p;
+  }
+  const snap = () => ({ terrain: P.terrain, json: JSON.stringify({ ...P, terrain: null }) });
+  const restore = s => { P = { ...JSON.parse(s.json), terrain: s.terrain }; };
+  function remember() { past.push(snap()); if (past.length > 100) past.shift(); future.length = 0; }
+  function step(from, to) {
+    if (!from.length) return;
+    to.push(snap()); const t = P.terrain; restore(from.pop()); sel = -1; if (P.terrain !== t) terrainChanged(); update();
+  }
+
+  // Speicher im Browser: Gelände getrennt, weil es groß ist und sich selten ändert
+  const db = new Promise(res => { try { const r = indexedDB.open('trail-planer', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch { res(null); } });
+  let savedTerrain = null, saveTimer = 0, saveFailed = false;
+  function save() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(async () => {
+      const d = await db, fail = () => { if (!saveFailed) { saveFailed = true; note('Automatisches Speichern klappt in diesem Browser nicht. Sichere bitte die Projektdatei.'); } };
+      if (!d) return fail();
+      try {
+        const tx = d.transaction('kv', 'readwrite'), st = tx.objectStore('kv'), t = P.terrain;
+        if (savedTerrain !== t) st.put(t, 'terrain');
+        st.put({ ...P, terrain: null }, 'project');
+        tx.oncomplete = () => { savedTerrain = t; }; tx.onerror = tx.onabort = fail;
+      } catch { fail(); }
+    }, 400);
+  }
+  async function load() {
+    const d = await db; if (!d) return null;
+    try {
+      const st = d.transaction('kv').objectStore('kv'), get = k => new Promise((ok, no) => { const r = st.get(k); r.onsuccess = () => ok(r.result); r.onerror = no; });
+      const [terrain, p] = await Promise.all([get('terrain'), get('project')]);
+      if (terrain && p) { savedTerrain = terrain; return { ...p, terrain }; }
+    } catch { /* Beispiel laden */ }
+    return null;
+  }
+
+  let noteTimer = 0;
+  function note(text) { $('note').textContent = text; $('note').hidden = false; clearTimeout(noteTimer); noteTimer = setTimeout(() => { $('note').hidden = true; }, 8000); }
+
+  // ---------- Berechnen ----------
+  function compute(full) {
+    D = T.design(P); SEC = full ? null : SEC;
+    if (!D) { S = slow = fast = SEC = null; windows = new Map(); measured = []; return; }
+    const r = P.rider;
+    S = T.simulate(D, r, P.maxEfh);
+    if (!full) return;
+    slow = T.simulate(D, { ...r, v0: r.v0 * 0.9, crr: r.crr * 1.3 }, P.maxEfh);
+    fast = T.simulate(D, { ...r, v0: r.v0 * 1.1, crr: r.crr * 0.7 }, P.maxEfh);
+    SEC = T.sections(P, D);
+    windows = new Map(D.feats.filter(f => f.fits && f.f.type !== 'roller').map(f => [f.idx, T.speedWindow(D, f, r, P.maxEfh)]));
+    measured = (P.measured || []).map(q => ({ ...nearest(q.x, q.y), v: q.v })).filter(q => q.dist < 6 && Number.isFinite(q.v)).sort((a, b) => a.i - b.i);
+  }
+  function nearest(x, y) { let i = 0, m = Infinity; for (let k = 0; k < D.n; k += 2) { const d = (D.x[k] - x) ** 2 + (D.y[k] - y) ** 2; if (d < m) { m = d; i = k; } } return { i, dist: Math.sqrt(m) }; }
+  function update(full = true) {
+    compute(full); glDirty = true;
+    if (full) { panel(); save(); }
+    paint();
+  }
+  // Bauwerke sollen am selben Ort bleiben, wenn sich die Linie davor ändert
+  function editLine(fn, full) {
+    const at = D ? P.features.map(f => { const i = Math.min(D.n - 1, Math.round(f.s / DS)); return [D.x[i], D.y[i]]; }) : null;
+    fn(); D = T.design({ ...P, features: [] });
+    if (D && at) P.features.forEach((f, k) => { f.s = Math.round(nearest(...at[k]).i * DS * 10) / 10; });
+    update(full);
+  }
+
+  // ---------- Zeichnen ----------
+  function fitCanvas(c) { const r = Math.min(2, devicePixelRatio || 1), w = Math.round(c.clientWidth * r), h = Math.round(c.clientHeight * r); if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } const g = c.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, c.clientWidth, c.clientHeight); return g; }
+  function speedRgb(v) { // blau (langsam) – gelb – rot (schnell)
+    if (v == null) return [0.83, 0, 0.42];
+    const u = T.clamp((v * 3.6 - 10) / 35, 0, 1), a = [[0.05, 0.3, 0.65], [0.98, 0.8, 0.1], [0.8, 0.1, 0.05]], k = u < 0.5 ? 0 : 1, f = u * 2 - k;
+    return a[k].map((c, i) => c + (a[k + 1][i] - c) * f);
+  }
+  const rgb = c => `rgb(${c.map(v => Math.round(v * 255))})`;
+  const cam = { x: 0, y: 0, k: 3 };
+  let relief = null, contour = null, contourStep = 1;
+
+  function terrainChanged() {
+    const t = P.terrain, q = Math.max(1, Math.ceil(Math.max(t.nx, t.ny) / 900)), w = Math.floor((t.nx - 1) / q) + 1, h = Math.floor((t.ny - 1) / q) + 1;
+    const at = (i, j) => t.z[Math.min(t.ny - 1, Math.max(0, j * q)) * t.nx + Math.min(t.nx - 1, Math.max(0, i * q))];
+    let lo = Infinity, hi = -Infinity; for (const v of t.z) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    relief = el('canvas', { width: w, height: h }); relief.q = q;
+    const g = relief.getContext('2d'), im = g.createImageData(w, h), c = t.cell * q * 2;
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+      const dx = (at(i + 1, j) - at(i - 1, j)) / c, dy = (at(i, j + 1) - at(i, j - 1)) / c, n = Math.hypot(dx, dy, 1);
+      const L = T.clamp((dx * 0.6 - dy * 0.6 + 0.65) / n / 0.75, 0.25, 1.25), u = (at(i, j) - lo) / (hi - lo || 1), k = ((h - 1 - j) * w + i) * 4;
+      im.data[k] = (176 + 50 * u) * L; im.data[k + 1] = (190 + 28 * u) * L; im.data[k + 2] = (146 + 45 * u) * L; im.data[k + 3] = 255;
+    }
+    g.putImageData(im, 0, 0);
+    // Höhenlinien
+    contourStep = [0.5, 1, 2, 5, 10, 20, 50, 100].find(s => (hi - lo) / s <= 40) || 200;
+    contour = new Path2D();
+    const m = Math.max(1, Math.ceil(Math.max(t.nx, t.ny) / 350)), cl = t.cell * m, zz = (i, j) => t.z[j * m * t.nx + i * m];
+    for (let j = 0; (j + 1) * m < t.ny; j++) for (let i = 0; (i + 1) * m < t.nx; i++) {
+      const v = [zz(i, j), zz(i + 1, j), zz(i + 1, j + 1), zz(i, j + 1)], a = Math.min(...v), b = Math.max(...v), co = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]];
+      for (let z = Math.ceil(a / contourStep) * contourStep; z <= b; z += contourStep) {
+        const p = []; for (let e = 0; e < 4; e++) { const f = (e + 1) % 4; if ((v[e] < z) !== (v[f] < z)) { const u = (z - v[e]) / (v[f] - v[e]); p.push([(co[e][0] + (co[f][0] - co[e][0]) * u) * cl, (co[e][1] + (co[f][1] - co[e][1]) * u) * cl]); } }
+        for (let e = 0; e + 1 < p.length; e += 2) { contour.moveTo(...p[e]); contour.lineTo(...p[e + 1]); }
+      }
+    }
+    glFresh = true; rideT = null; loadMap();
+    requestAnimationFrame(fitView);
+  }
+  // ---------- Online-Karten ----------
+  let mapImg = null, mapJob = 0;
+  // Das Kartenbild hängt am Gelände (t.map), damit es bei „Rückgängig“ zum Gelände passt
+  async function loadMap() {
+    const t = P.terrain, job = ++mapJob, m = t.map; mapImg = null; glDirty = true; credit(); $('base').value = m ? m.key : ''; $('base').disabled = !t.zone || !!t.demo;
+    if (glv) glv.setMap(null); paint(); if (!m) return;
+    $('credit').hidden = false; $('credit').append(' Kartenbild lädt …');
+    try {
+      let c;
+      if (m.url) { const i = new Image(); i.src = m.url; await i.decode(); c = el('canvas', { width: 2048, height: 2048 }); c.getContext('2d').drawImage(i, 0, 0, 2048, 2048); }
+      else { const r = await Maps.basemap(t, m.key); c = r.canvas; if (r.failed) note('Einige Kartenkacheln fehlen. Wähle das Kartenbild erneut, um sie nachzuladen.'); else if (Maps.BASE[m.key].embed) { m.url = c.toDataURL('image/jpeg', 0.85); savedTerrain = null; save(); } }
+      if (job !== mapJob) return;
+      mapImg = c; if (glv) glv.setMap(c); glDirty = true; credit(); paint();
+    } catch (e) {
+      if (job !== mapJob) return;
+      credit(); note(m.key === 'osm' && location.protocol === 'file:' ? 'OpenStreetMap liefert keine Karten an direkt geöffnete Dateien. Starte den Planer über einen lokalen Server (siehe README) oder wähle basemap.de.' : `Das Kartenbild konnte nicht geladen werden. ${/keine Karte/.test(e.message) ? e.message : 'Das Gelände ist trotzdem da.'}`);
+    }
+  }
+  function credit() {
+    const t = P.terrain, a = [t.online, mapImg && t.map && Maps.BASE[t.map.key]].filter(Boolean);
+    $('credit').replaceChildren(...a.flatMap((c, i) => [i ? ', ' : '', el('a', { href: c.link, target: '_blank', rel: 'noopener', textContent: c.credit })])); $('credit').hidden = !a.length;
+  }
+  const firstMap = () => ({ key: location.protocol === 'file:' ? 'bkg' : 'osm' });
+  const nonlocal = !!window.claude || /(^|\.)claude/.test(location.hostname); // dort sind Abrufe fremder Server gesperrt
+  $('base').append(el('option', { value: '', textContent: 'Nur Relief' }), ...Object.entries(Maps.BASE).map(([k, b]) => el('option', { value: k, textContent: b.name })));
+  $('base').onchange = e => { P.terrain.map = e.target.value ? { key: e.target.value } : null; savedTerrain = null; save(); loadMap(); };
+  $('place').hidden = $('onlineRow').hidden = nonlocal; $('base').parentElement.hidden = nonlocal; $('offlineInfo').hidden = !nonlocal;
+  async function loadArea(p) {
+    $('hits').replaceChildren(); note('Gelände wird geladen …'); const h = +$('size').value / 2, zone = Gpx.zoneOf(p.lon), u = Gpx.toUtm(p.lat, p.lon, zone);
+    if (p.lat < 0) return note('Online-Gelände gibt es im Planer bisher nur für die Nordhalbkugel.');
+    try { const t = await Maps.terrain(Maps.frame(u.x - h, u.y - h, u.x + h, u.y + h, zone)); t.map = firstMap(); adopt(t); } catch (e) { note(e.message); }
+  }
+  // Keine Formulare: In eingebetteten Ansichten kann das Absenden gesperrt sein
+  $('q').onkeydown = e => { if (e.key === 'Enter') $('go').click(); };
+  $('go').onclick = async () => {
+    if (!$('q').value.trim()) return note('Gib einen Ort oder Koordinaten ein.');
+    note('Suche …');
+    try { const r = await Maps.find($('q').value); if (r.length === 1) return loadArea(r[0]); $('note').hidden = true; $('hits').replaceChildren(...r.map(p => el('button', { type: 'button', textContent: p.name, onclick: () => loadArea(p) }))); } catch (err) { note(err.message); }
+  };
+
+  function fitView() {
+    const c = $('view'), t = P.terrain, xs = P.points.length > 1 ? P.points.map(p => p.x) : [0, (t.nx - 1) * t.cell], ys = P.points.length > 1 ? P.points.map(p => p.y) : [0, (t.ny - 1) * t.cell];
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    cam.x = (x0 + x1) / 2; cam.y = (y0 + y1) / 2; cam.k = Math.min(c.clientWidth / (x1 - x0 + 24), c.clientHeight / (y1 - y0 + 24)); glFresh = true; glDirty = true; paint();
+  }
+  const toScr = (x, y) => [$('view').clientWidth / 2 + (x - cam.x) * cam.k, $('view').clientHeight / 2 - (y - cam.y) * cam.k];
+  const toWorld = (x, y) => [cam.x + (x - $('view').clientWidth / 2) / cam.k, cam.y - (y - $('view').clientHeight / 2) / cam.k];
+  const xyAt = s => { const f = T.clamp(s / DS, 0, D.n - 1), i = Math.min(Math.floor(f), D.n - 2), u = f - i; return [D.x[i] + (D.x[i + 1] - D.x[i]) * u, D.y[i] + (D.y[i + 1] - D.y[i]) * u]; };
+
+  let queued = false;
+  function paint() { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; draw(); }); } }
+  function draw() {
+    const pos = rideT != null && S ? at(rideT) : null;
+    if (view === 'map') drawMap(pos); else draw3d(pos);
+    drawChart(pos); drawTags();
+    $('hint').textContent = pos ? `${kmh(pos.v)}${pos.air ? ' in der Luft' : ''}` : view === 'gl' ? 'Ziehen dreht, zwei Finger oder rechte Maustaste verschiebt, Mausrad zoomt'
+      : { move: 'Punkte ziehen, Karte verschieben, mit Mausrad oder zwei Fingern zoomen', draw: 'Tippe auf die Karte, um die Linie zu verlängern', add: 'Tippe auf die Linie, um einen Punkt einzufügen', del: 'Tippe auf einen Punkt, um ihn zu löschen' }[mode];
+  }
+  function drawMap(pos) {
+    const g = fitCanvas($('map')), t = P.terrain, c = t.cell * relief.q, [x, y] = toScr(-c / 2, (relief.height - 0.5) * c), k = cam.k;
+    g.imageSmoothingEnabled = true;
+    if (mapImg) { const [a, b] = toScr(0, (t.ny - 1) * t.cell); g.imageSmoothingQuality = 'high'; g.drawImage(mapImg, a, b, (t.nx - 1) * t.cell * k, (t.ny - 1) * t.cell * k); g.globalAlpha = 0.35; g.globalCompositeOperation = 'multiply'; }
+    g.drawImage(relief, x, y, relief.width * c * k, relief.height * c * k); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+    g.save(); const [ox, oy] = toScr(0, 0); g.translate(ox, oy); g.scale(k, -k); g.lineWidth = 0.8 / k; g.strokeStyle = '#6b4a3388'; g.stroke(contour); g.restore();
+    if (D) {
+      g.lineCap = g.lineJoin = 'round';
+      const path = (a, b, st) => { g.beginPath(); for (let i = a; i <= b; i += st) { const q = toScr(D.x[i], D.y[i]); i === a ? g.moveTo(...q) : g.lineTo(...q); } };
+      path(0, D.n - 1, 3); g.strokeStyle = '#3a2a20'; g.lineWidth = Math.max(8, P.width * k); g.stroke();
+      for (let i = 0; i < D.n - 1; i += 15) { path(i, Math.min(D.n - 1, i + 15), 3); g.strokeStyle = rgb(speedRgb(S.speed[i])); g.lineWidth = Math.max(4, P.width * k * 0.55); g.stroke(); }
+      D.feats.forEach(f => { if (!f.fits) return; path(Math.ceil(f.from / DS), Math.floor(f.to / DS), 2); g.strokeStyle = f.idx === sel ? '#d4006a' : '#fff'; g.lineWidth = f.idx === sel ? 6 : 3; g.stroke(); });
+    }
+    P.points.forEach((p, i) => { const [a, b] = toScr(p.x, p.y); g.beginPath(); g.arc(a, b, i ? 6 : 8, 0, 7); g.fillStyle = i ? '#fff' : '#231b16'; g.fill(); g.lineWidth = 2; g.strokeStyle = i ? '#231b16' : '#fff'; g.stroke(); });
+    const s = pos ? pos.s : cursor;
+    if (s != null && D) { const [a, b] = toScr(...xyAt(s)); g.beginPath(); g.arc(a, b, pos ? 10 : 7, 0, 7); g.fillStyle = '#d4006a'; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 3; g.stroke(); }
+    // Maßstab
+    const W = $('view').clientWidth, m = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].find(q => q * k > 60) || 2000;
+    g.fillStyle = '#231b16'; g.fillRect(W - 16 - m * k, 26, m * k, 3); g.font = '13px system-ui'; g.textAlign = 'right'; g.fillText(`${m} m, Höhenlinien alle ${num(contourStep, contourStep < 1 ? 1 : 0)} m`, W - 16, 20);
+  }
+  function draw3d(pos) {
+    const c = $('gl'), r = Math.min(2, devicePixelRatio || 1), w = Math.round(c.clientWidth * r), h = Math.round(c.clientHeight * r);
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    if (!glv) { glv = View3D.create(c); if (glv && mapImg) glv.setMap(mapImg); }
+    if (!glv) { note('3D ist in diesem Browser nicht verfügbar (WebGL fehlt).'); setView('map'); return; }
+    if (glDirty && (SEC || !D)) { glv.setScene(P.terrain, D, SEC, S ? S.jumps : [], speedRgb, S, !glFresh); glDirty = glFresh = false; }
+    glv.render(pos ? [...xyAt(pos.s), pos.z] : null);
+  }
+  const tagEls = [];
+  function drawTags() {
+    const box = $('tags'), W = $('view').clientWidth, H = $('view').clientHeight, fs = D ? D.feats.filter(f => f.fits) : [];
+    while (tagEls.length < fs.length) { const b = el('button', { onclick: () => select(+b.dataset.i, true) }); tagEls.push(b); box.append(b); }
+    tagEls.forEach((b, k) => {
+      const f = fs[k]; let q = null;
+      if (f) { const a = xyAt(f.s); if (view === 'map') q = toScr(...a); else { const p = glv && glv.project(a[0], a[1], D.z[f.i0] + 1.2); q = p && [p[0] * W, p[1] * H]; } }
+      b.hidden = !q || q[0] < 0 || q[1] < 0 || q[0] > W || q[1] > H; if (b.hidden) return;
+      const j = S.jumps.find(e => e.ft.idx === f.idx); b.dataset.i = f.idx; b.className = f.idx === sel ? 'sel' : '';
+      b.textContent = f.idx === sel && j ? `${kmh(j.v)}, ${num(j.air, 2)} s, Fallhöhe ${num(j.efh)} m` : T.TYPES[f.f.type];
+      b.style.transform = `translate(${Math.min(q[0] + 12, W - b.offsetWidth - 4)}px,${T.clamp(q[1] - 30, 2, H - 30)}px)`;
+    });
+  }
+
+  let chartX = null;
+  function drawChart(pos) {
+    const c = $('chart'), g = fitCanvas(c), W = c.clientWidth, H = c.clientHeight, L = 46, R = W - 14, zT = 22, zB = H * 0.6, vT = H * 0.7, vB = H - 24;
+    const ink = css('--ink'), soft = css('--soft'), line = css('--line'), soil = css('--soil'), tape = css('--tape');
+    g.font = '13px system-ui'; g.fillStyle = soft;
+    if (!D) { chartX = null; g.fillText('Lade eine GPX-Fahrt oder zeichne eine Linie auf der Karte.', L, H / 2); return; }
+    const X = s => L + (R - L) * s / D.length; chartX = x => T.clamp((x - L) / (R - L), 0, 1) * D.length;
+    let lo = Infinity, hi = -Infinity; for (let i = 0; i < D.n; i++) { lo = Math.min(lo, D.z[i], D.ground[i]); hi = Math.max(hi, D.z[i], D.ground[i]); } S.jumps.forEach(j => j.path.forEach(q => { hi = Math.max(hi, q.z); }));
+    const Z = z => zB - (z - lo) / (hi - lo || 1) * (zB - zT), st = Math.max(1, Math.floor(D.n / (R - L)));
+    let vm = 8; for (const s of [S, fast]) s && s.path.forEach(q => { vm = Math.max(vm, q.v); }); measured.forEach(q => { vm = Math.max(vm, q.v); }); vm = Math.ceil(vm * 3.6 / 10) * 10 / 3.6;
+    const V = v => vB - v / vm * (vB - vT);
+    const poly = (n, fx, fy, inc = st) => { g.beginPath(); for (let i = 0; i < n; i += inc) i ? g.lineTo(fx(i), fy(i)) : g.moveTo(fx(i), fy(i)); };
+    poly(D.n, i => X(i * DS), i => Z(D.z[i])); g.lineTo(R, zB + 4); g.lineTo(L, zB + 4); g.fillStyle = soil; g.fill();
+    poly(D.n, i => X(i * DS), i => Z(D.ground[i])); g.strokeStyle = ink; g.lineWidth = 1; g.setLineDash([4, 3]); g.stroke(); g.setLineDash([]);
+    g.strokeStyle = tape; g.lineWidth = 2; S.jumps.forEach(j => { poly(j.path.length, i => X(j.path[i].s), i => Z(j.path[i].z), 3); g.stroke(); });
+    g.fillStyle = ink; g.textAlign = 'left'; g.fillText('Höhenprofil, überhöht (gestrichelt: heutiges Gelände)', L, 14);
+    g.textAlign = 'right'; g.fillStyle = soft; g.fillText(num(hi, 0) + ' m', L - 5, zT + 6); g.fillText(num(lo, 0) + ' m', L - 5, zB);
+    g.strokeStyle = line; g.lineWidth = 1; [0, vm / 2, vm].forEach(v => { g.beginPath(); g.moveTo(L, V(v)); g.lineTo(R, V(v)); g.stroke(); }); g.fillText(num(vm * 3.6, 0), L - 5, vT + 5); g.fillText('0', L - 5, vB);
+    if (slow && fast && SEC) { g.beginPath(); slow.path.forEach((q, i) => i ? g.lineTo(X(q.s), V(q.v)) : g.moveTo(X(q.s), V(q.v))); [...fast.path].reverse().forEach(q => g.lineTo(X(q.s), V(q.v))); g.globalAlpha = 0.2; g.fillStyle = tape; g.fill(); g.globalAlpha = 1; }
+    g.beginPath(); S.path.forEach((q, i) => i ? g.lineTo(X(q.s), V(q.v)) : g.moveTo(X(q.s), V(q.v))); g.strokeStyle = tape; g.lineWidth = 2; g.stroke();
+    if (measured.length) { poly(measured.length, i => X(measured[i].i * DS), i => V(measured[i].v), 1); g.strokeStyle = ink; g.lineWidth = 1.5; g.setLineDash([2, 3]); g.stroke(); g.setLineDash([]); }
+    g.fillStyle = ink; g.textAlign = 'left'; g.fillText(W < 480 ? (measured.length ? 'km/h (gepunktet: GPS)' : 'km/h (Fläche: langsam bis schnell)') : `Tempo in km/h, Fläche: langsame bis schnelle Fahrt${measured.length ? ', gepunktet: GPS' : ''}`, L, vT - 5);
+    g.fillStyle = soft; g.textAlign = 'center'; const tick = [10, 20, 50, 100, 200, 500, 1000].find(q => D.length / q <= W / 90) || 2000; for (let s = 0; s <= D.length; s += tick) g.fillText(s + ' m', T.clamp(X(s), L, R - 16), H - 8);
+    const s = pos ? pos.s : cursor; if (s != null) { g.strokeStyle = ink; g.lineWidth = 1; g.beginPath(); g.moveTo(X(s), zT); g.lineTo(X(s), vB); g.stroke(); }
+  }
+
+  // Einzelner Sprung, Höhe und Länge im gleichen Maßstab
+  function drawJump(c) {
+    const f = D && D.feats.find(e => e.idx === sel); if (!f || !f.fits) return;
+    const g = fitCanvas(c), W = c.clientWidth, H = c.clientHeight, j = S.jumps.find(e => e.ft.idx === sel);
+    const a = Math.max(0, f.from - 1), b = Math.min(D.length, Math.max(f.to, j && Number.isFinite(j.s) ? j.s : 0) + 1); let lo = Infinity, hi = -Infinity;
+    for (let s = a; s < b; s += DS) { const z = T.zAt(D, s); lo = Math.min(lo, z); hi = Math.max(hi, z); } if (j) j.path.forEach(q => { if (q.s < b) hi = Math.max(hi, q.z); });
+    const k = Math.min((W - 8) / (b - a), (H - 24) / (hi - lo + 0.4)), X = s => (W - k * (b - a)) / 2 + (s - a) * k, Z = z => H - 14 - (z - lo) * k;
+    g.beginPath(); g.moveTo(X(a), H); for (let s = a; s <= b; s += DS) g.lineTo(X(s), Z(T.zAt(D, s))); g.lineTo(X(b), H); g.fillStyle = css('--soil'); g.fill();
+    if (j) { g.beginPath(); j.path.forEach((q, i) => i ? g.lineTo(X(q.s), Z(q.z)) : g.moveTo(X(q.s), Z(q.z))); g.strokeStyle = css('--tape'); g.lineWidth = 2.5; g.stroke(); }
+  }
+
+  // ---------- Seitenleiste ----------
+  const FIELDS = { h: ['Höhe Absprung (m)', 0.1, 3, 0.1], angle: ['Absprungwinkel (°)', 5, 60, 1], gap: ['Weite bis Landung (m)', 0.5, 25, 0.1], hl: ['Höhe Landung (m)', 0.2, 3, 0.1], landing: ['Landewinkel (°)', 8, 45, 1] };
+  function field(id, [label, min, max, stp], value, set) {
+    const i = el('input', { id, type: 'number', min, max, step: stp, value, inputMode: 'decimal' });
+    i.onchange = () => { const v = i.valueAsNumber; if (!Number.isFinite(v)) { i.value = value; return; } remember(); set(T.clamp(v, min, max)); update(); };
+    return el('label', {}, label, i);
+  }
+  function problems(f) {
+    if (!f.fits) return 'Passt hier nicht ganz auf die Strecke';
+    const o = D.feats.find(e => e !== f && e.fits && e.from < f.to && f.from < e.to); if (o) return `Überschneidet sich mit ${T.TYPES[o.f.type]} bei ${num(o.s, 0)} m`;
+    if (f.f.type !== 'roller') { const h = i => Math.atan2(D.y[Math.min(D.n - 1, i + 5)] - D.y[Math.max(0, i - 5)], D.x[Math.min(D.n - 1, i + 5)] - D.x[Math.max(0, i - 5)]); let d = Math.abs(h(Math.round(f.to / DS)) - h(f.i0)); d = Math.min(d, 2 * Math.PI - d); if (d > 0.17) return 'Liegt in einer Kurve, die Flugbahn ist aber gerade'; }
+    return '';
+  }
+  function select(i, focus) {
+    sel = i; const f = D && D.feats.find(e => e.idx === i);
+    if (f && focus) { cursor = null; const [x, y] = xyAt(f.s); if (view === 'gl' && glv) { const b = xyAt(f.s + 3); glv.focus(x, y, D.z[f.i0], 22, Math.atan2(b[1] - y, b[0] - x) + Math.PI / 2 + 0.3); } else { cam.x = x; cam.y = y; cam.k = Math.max(cam.k, 9); } }
+    panel(); paint();
+  }
+  function panel() {
+    $('name').value = P.name; $('undo').disabled = !past.length; $('redo').disabled = !future.length;
+    const t = P.terrain;
+    $('terrainInfo').textContent = t.demo ? 'Aktuell: erfundenes Beispielgelände.' : t.online ? `Aktuell: ${t.online.name}, ${num((t.nx - 1) * t.cell, 0)} × ${num((t.ny - 1) * t.cell, 0)} m. ${t.online.res < 1.5 ? 'Feine Daten, meist aus amtlichen Lasermessungen.' : `Kacheln mit etwa ${num(t.online.res, 0)} m Auflösung. Für die Sprungplanung ist das zu grob.`}` : t.coarse ? 'Aktuell: grobes Gelände aus GPS-Höhen. Tempo und Erdmassen sind damit nur grobe Schätzungen.' : `Aktuell: Geländemodell mit ${num(t.cell, t.cell % 1 ? 1 : 0)}-m-Raster, ${num((t.nx - 1) * t.cell, 0)} × ${num((t.ny - 1) * t.cell, 0)} m.${t.filled ? ` ${num(t.filled, 0)} fehlende Punkte wurden ergänzt.` : ''}`;
+    $('calib').hidden = !D || measured.length < 5;
+    const fact = (a, b) => [el('dt', { textContent: a }), el('dd', { textContent: b })];
+    $('facts').replaceChildren(...(D ? [['Länge', num(D.length, 0) + ' m'], ['Gefälle', num((D.z[0] - D.z[D.n - 1]) / D.length * 100) + ' %'], ['Fahrzeit', num(S.time, 0) + ' s'], ['Auftrag', num(SEC.fill) + ' m³'], ['Abtrag', num(SEC.cut) + ' m³']] : []).map(a => el('div', {}, ...fact(...a))));
+    $('feats').replaceChildren(...(D ? D.feats : []).map(f => {
+      const j = S.jumps.find(e => e.ft.idx === f.idx), pr = problems(f), bad = pr || (j && j.status !== 'ok'), b = el('button', { onclick: () => select(sel === f.idx ? -1 : f.idx, true) }, `${T.TYPES[f.f.type]} bei ${num(f.s, 0)} m`);
+      b.setAttribute('aria-pressed', f.idx === sel); b.append(el('span', { className: bad ? 'bad' : 'ok', textContent: pr ? 'prüfen' : j ? VERDICT[j.status] : f.f.type === 'roller' ? '' : 'wird überflogen' }));
+      b.append(el('small', { textContent: (pr || (j ? `${kmh(j.v)}, ${num(j.air, 2)} s Airtime, ${num(j.dist)} m weit, Fallhöhe ${num(j.efh)} m` : `${num(f.f.h)} m hoch, ${num(f.f.gap)} m lang`)).replace(/(\d) (?=m\b|s\b|km)/g, '$1\u00a0') })); return b;
+    }));
+    if (S && S.stall != null) $('feats').prepend(el('p', { className: 'bad', textContent: `Ab ${num(S.stall, 0)} m reicht der Schwung nicht. Der Planer rechnet dort mit Schrittgeschwindigkeit weiter.` }));
+    editor(); settings();
+    const cs = S ? T.corners(D, S) : [];
+    $('corners').replaceChildren(el('p', { textContent: cs.length ? 'Schräglage beim berechneten Tempo. Ab etwa 30° lohnt sich meist ein Anlieger. Anlieger sind in 3D und Erdmassen nicht enthalten.' : 'Keine Kurve unter 15 m Radius.' }),
+      ...cs.map(c => el('div', {}, el('span', { textContent: `${num(c.from, 0)} bis ${num(c.to, 0)} m, ${c.side}, Radius ${num(c.r)} m` }), el('strong', { textContent: num(c.bank, 0) + '°' }))));
+  }
+  function editor() {
+    const f = P.features[sel], box = $('editor'); box.replaceChildren(); if (!f || !D) return;
+    const j = S.jumps.find(e => e.ft.idx === sel), w = windows.get(sel), cv = el('canvas'), dl = el('dl');
+    const add = (a, b) => dl.append(el('div', {}, el('dt', { textContent: a }), el('dd', { textContent: b })));
+    if (f.type !== 'roller') { add('Passendes Tempo', w ? `${num(w.lo * 3.6, 0)}–${num(w.hi * 3.6, 0)} km/h` : 'keins'); if (j) { add('Absprung absolut', num(j.launch, 0) + '°'); if (j.gforce) add('Druck im Absprung', num(j.gforce) + ' g'); } }
+    const keys = f.type === 'roller' ? { h: ['Höhe (m)', 0.1, 2, 0.1], gap: ['Länge (m)', 1, 15, 0.1] } : f.type === 'drop' ? { ...FIELDS, angle: ['Absprungwinkel (°)', 0, 30, 1] } : FIELDS;
+    const pos = el('input', { id: 'fPos', type: 'range', min: 0, max: Math.floor(D.length), step: 0.5, value: f.s }), lab = el('label', { className: 'wide' }, `Position: ${num(f.s)} m`, pos); let started = false;
+    pos.oninput = () => { if (!started) { remember(); started = true; } f.s = pos.valueAsNumber; lab.firstChild.data = `Position: ${num(f.s)} m`; update(false); drawJump(cv); }; pos.onchange = () => update();
+    box.append(cv, dl, el('div', { className: 'fields' }, lab, ...Object.entries(keys).map(([k, d]) => field('f_' + k, d, f[k], v => { f[k] = v; }))));
+    const row = el('div', { className: 'row' });
+    if (f.type !== 'roller') row.append(el('button', { textContent: 'Weite ans Tempo anpassen', onclick: () => { const g = T.fitGap(P, sel); if (g == null) return note('Hier passt keine Weite. Der Fahrer ist zu langsam oder der Platz reicht nicht.'); remember(); f.gap = g; update(); } }));
+    row.append(el('button', { textContent: 'Entfernen', onclick: () => { remember(); P.features.splice(sel, 1); sel = -1; update(); } })); box.append(row);
+    drawJump(cv);
+  }
+  function settings() {
+    const r = P.rider;
+    $('settings').replaceChildren(field('s_v0', ['Starttempo (km/h)', 0, 60, 1], Math.round(r.v0 * 3.6), v => { r.v0 = v / 3.6; }), field('s_vm', ['Höchsttempo, bremst ab (km/h)', 10, 80, 1], Math.round(r.vmax * 3.6), v => { r.vmax = v / 3.6; }),
+      field('s_m', ['Fahrer mit Rad (kg)', 20, 180, 1], r.mass, v => { r.mass = v; }), field('s_c', ['Rollwiderstand (0,02 hart, 0,06 weich)', 0.005, 0.2, 0.0025], r.crr, v => { r.crr = v; }), field('s_a', ['Luftwiderstand cwA (m²)', 0.1, 1.2, 0.05], r.cda, v => { r.cda = v; }),
+      field('s_e', ['Höchste Fallhöhe (m)', 0.2, 2, 0.1], P.maxEfh, v => { P.maxEfh = v; }), field('s_w', ['Trailbreite (m)', 0.4, 6, 0.1], P.width, v => { P.width = v; }), field('s_g', ['Boden glätten über (m)', 0, 40, 1], P.smoothing, v => { P.smoothing = v; }));
+  }
+
+  // ---------- Bedienung ----------
+  function setView(v) { view = v; $('map').hidden = v !== 'map'; $('gl').hidden = v !== 'gl'; $('modes').hidden = v !== 'map'; document.querySelectorAll('#views button').forEach(b => b.setAttribute('aria-pressed', b.dataset.view === v)); paint(); }
+  function setMode(m) { mode = m; document.querySelectorAll('#modes button').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === m)); paint(); }
+  $('views').onclick = e => e.target.dataset.view && setView(e.target.dataset.view);
+  $('modes').onclick = e => e.target.dataset.mode && setMode(e.target.dataset.mode);
+  $('fit').onclick = fitView; $('undo').onclick = () => step(past, future); $('redo').onclick = () => step(future, past);
+  addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !/INPUT/.test(e.target.tagName)) { e.preventDefault(); e.shiftKey ? step(future, past) : step(past, future); } });
+  $('name').onchange = e => { remember(); P.name = e.target.value.trim() || 'Mein Trail'; update(); };
+  $('adders').append(...Object.entries(T.TYPES).map(([k, n]) => el('button', { textContent: n + ' +', onclick: () => {
+    if (!D) return note('Zeichne zuerst eine Linie.');
+    remember(); const last = Math.max(0, ...D.feats.map(f => f.to)), f = { type: k, s: 0, ...T.DEFAULTS[k] }, sh = T.shape(f);
+    f.s = Math.round(T.clamp(cursor ?? last + 5 - sh.from, -sh.from, Math.max(-sh.from, D.length - sh.to)) * 10) / 10;
+    P.features.push(f); if (k !== 'roller') f.gap = T.fitGap(P, P.features.length - 1) ?? f.gap; sel = P.features.length - 1; update(); select(sel, true);
+  } })));
+
+  const ptrs = new Map(); let drag = null;
+  const hit = (x, y, r = 18) => { let b = -1, m = r; P.points.forEach((p, i) => { const [a, c] = toScr(p.x, p.y), d = Math.hypot(a - x, c - y); if (d < m) { m = d; b = i; } }); return b; };
+  const loc = e => { const r = $('view').getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  function zoomMap(f, x, y) { const [a, b] = toWorld(x, y); cam.k = T.clamp(cam.k * f, 0.05, 80); const [c, d] = toWorld(x, y); cam.x += a - c; cam.y += b - d; }
+  for (const c of [$('map'), $('gl')]) {
+    c.onpointerdown = e => { c.setPointerCapture(e.pointerId); const q = loc(e); ptrs.set(e.pointerId, q); if (ptrs.size === 1) drag = { q, moved: false, point: view === 'map' && mode === 'move' ? hit(...q) : -1, right: e.button === 2 || e.shiftKey }; else if (drag && drag.point < 0) drag.moved = true; };
+    c.onpointermove = e => {
+      if (!ptrs.has(e.pointerId) || !drag) return; const q = loc(e), o = ptrs.get(e.pointerId), dx = q[0] - o[0], dy = q[1] - o[1];
+      if (ptrs.size === 2 && drag.point < 0) {
+        const other = [...ptrs].find(([k]) => k !== e.pointerId)[1], f = Math.hypot(q[0] - other[0], q[1] - other[1]) / (Math.hypot(o[0] - other[0], o[1] - other[1]) || 1);
+        if (view === 'map') { cam.x -= dx / 2 / cam.k; cam.y += dy / 2 / cam.k; zoomMap(f, (q[0] + other[0]) / 2, (q[1] + other[1]) / 2); } else { glv.pan(dx / 2, dy / 2); glv.cam.dist = T.clamp(glv.cam.dist / f, 4, 6000); }
+        ptrs.set(e.pointerId, q); return paint();
+      }
+      if (!drag.moved && Math.hypot(q[0] - drag.q[0], q[1] - drag.q[1]) < 5) return;
+      if (!drag.moved) { drag.moved = true; if (drag.point >= 0) remember(); }
+      ptrs.set(e.pointerId, q);
+      if (view === 'gl') { if (drag.right) glv.pan(dx, dy); else { glv.cam.yaw -= dx * 0.007; glv.cam.pitch = T.clamp(glv.cam.pitch + dy * 0.006, 0.05, 1.55); } paint(); }
+      else if (drag.point >= 0) { const [x, y] = toWorld(...q); editLine(() => { P.points[drag.point] = inside(x, y); }, false); }
+      else { cam.x -= dx / cam.k; cam.y += dy / cam.k; paint(); }
+    };
+    c.onpointerup = c.onpointercancel = e => {
+      const d = drag; ptrs.delete(e.pointerId); if (ptrs.size || !d) return; drag = null;
+      if (d.point >= 0 && d.moved) return update();
+      if (d.moved || view !== 'map' || e.type === 'pointercancel') return;
+      const [x, y] = toWorld(...d.q), h = hit(...d.q);
+      if (mode === 'draw') { remember(); editLine(() => P.points.push(inside(x, y)), true); }
+      else if (mode === 'del' && h >= 0) { remember(); editLine(() => P.points.splice(h, 1), true); }
+      else if (mode === 'add' && D) {
+        const n = nearest(x, y); if (n.dist * cam.k > 25) return note('Tippe näher an die Linie.');
+        const after = P.points.filter(p => nearest(p.x, p.y).i <= n.i).length; remember(); editLine(() => P.points.splice(T.clamp(after, 1, P.points.length - 1), 0, inside(x, y)), true);
+      } else if (mode === 'move' && D) { const n = nearest(x, y); cursor = n.dist * cam.k < 20 ? n.i * DS : null; paint(); }
+    };
+    c.oncontextmenu = e => e.preventDefault();
+    c.addEventListener('wheel', e => { e.preventDefault(); const f = Math.exp(-e.deltaY * 0.0015); if (view === 'map') zoomMap(f, ...loc(e)); else glv.cam.dist = T.clamp(glv.cam.dist / f, 4, 6000); paint(); }, { passive: false });
+  }
+  const inside = (x, y) => ({ x: T.clamp(x, 0, (P.terrain.nx - 1) * P.terrain.cell), y: T.clamp(y, 0, (P.terrain.ny - 1) * P.terrain.cell) });
+  $('chart').onpointerdown = $('chart').onpointermove = e => { if (!chartX || (e.type === 'pointermove' && !e.buttons)) return; cursor = chartX(e.offsetX); paint(); };
+
+  // Fahrt abspielen
+  function at(t) { const p = S.path; let a = 0, b = p.length - 1; while (b - a > 1) { const m = (a + b) >> 1; p[m].t <= t ? a = m : b = m; } const u = T.clamp((t - p[a].t) / (p[b].t - p[a].t || 1), 0, 1), l = k => p[a][k] + (p[b][k] - p[a][k]) * u; return { s: l('s'), z: l('z'), v: l('v'), air: p[a].air && p[b].air }; }
+  let playing = false;
+  $('play').onclick = () => {
+    if (playing) { playing = false; return; } if (!S) return;
+    playing = true; $('play').textContent = 'Anhalten'; const t0 = performance.now();
+    const f = now => { rideT = Math.max(0, now - t0) / 1000; if (!playing || !S || rideT > S.time) { playing = false; rideT = null; $('play').textContent = 'Fahrt abspielen'; paint(); return; } draw(); requestAnimationFrame(f); }; requestAnimationFrame(f);
+  };
+
+  // ---------- Dateien ----------
+  const picked = (id, fn) => { $(id).onchange = async e => { const fs = [...e.target.files]; e.target.value = ''; if (!fs.length) return; try { await fn(fs); } catch (err) { note(err.message || 'Die Datei konnte nicht gelesen werden.'); } }; };
+  picked('fTerrain', async fs => {
+    if (fs.some(f => /\.(tiff?|zip|la[sz])$/i.test(f.name))) throw new Error('Bitte entpackte ASC- oder XYZ-Dateien wählen. GeoTIFF lässt sich mit QGIS umwandeln.');
+    note('Gelände wird gelesen …'); await new Promise(r => setTimeout(r, 30));
+    const gs = []; for (const f of fs) gs.push(T.parseTerrain(await f.text()));
+    const t = T.mergeGrids(gs); t.zone = t.x0 > 1e6 ? Math.floor(t.x0 / 1e6) : P.terrain.zone || 32; adopt(t);
+  });
+  function adopt(t) {
+    const old = P.terrain; remember();
+    const pre = t.x0 > 1e6 && old.x0 < 1e6 ? Math.floor(t.x0 / 1e6) * 1e6 : 0, dx = old.x0 + pre - t.x0, dy = old.y0 - t.y0, mv = p => ({ ...p, x: p.x + dx, y: p.y + dy }), W = (t.nx - 1) * t.cell, H = (t.ny - 1) * t.cell;
+    const pts = P.points.map(mv), out = old.demo || pts.some(p => p.x < 0 || p.y < 0 || p.x > W || p.y > H);
+    const had = !old.demo && P.points.length; P.terrain = t; P.measured = out ? [] : (P.measured || []).map(mv); P.points = out ? [] : pts; if (out) P.features = []; if (old.demo) P.name = 'Mein Trail';
+    sel = -1; cursor = null; terrainChanged(); update();
+    note(out && had ? 'Gelände geladen. Die bisherige Linie liegt nicht vollständig darin und wurde entfernt. Mit „Rückgängig“ kommt sie zurück.' : 'Gelände geladen.' + (out ? ' Lade jetzt deine GPX-Fahrten oder zeichne eine Linie.' : ''));
+  }
+
+  let imp = null;
+  picked('fGpx', async fs => {
+    const raw = []; for (const f of fs) { const g = Gpx.parseGpx(await f.text()); g.forEach(t => { if (t.name === 'Fahrt') t.name = f.name.replace(/\.gpx$/i, ''); }); raw.push(...g); }
+    if (!raw.length) throw new Error('In der Datei wurde keine Fahrt mit GPS-Punkten gefunden.');
+    const real = !P.terrain.demo && !P.terrain.coarse; let pr = Gpx.projection(real ? P.terrain : null, raw); const use = real && pr.inside; if (!use) pr = Gpx.projection(null, raw);
+    const p0 = raw[0].pts[0], o = use ? { x: P.terrain.x0, y: P.terrain.y0 } : Gpx.toUtm(p0.lat, p0.lon, pr.zone), tracks = raw.map(t => Gpx.localize(t, pr, o.x, o.y)).filter(t => t.len > 10);
+    if (!tracks.length) throw new Error('Die Fahrten sind kürzer als 10 m.');
+    const by = tracks.map((t, i) => [t.len, i]).sort((a, b) => a[0] - b[0]);
+    imp = { tracks, on: tracks.map(() => true), lead: by[by.length >> 1][1], use, o, zone: pr.zone, miss: real && !use }; $('onlineRow').hidden = use || nonlocal; $('from').value = 0; $('to').value = 100;
+    $('tracks').replaceChildren(...tracks.map((t, i) => {
+      const cb = el('input', { type: 'checkbox', checked: true, id: 'tOn' + i, onchange: () => { imp.on[i] = cb.checked || i === imp.lead; cb.checked = imp.on[i]; merged(); } });
+      const ra = el('input', { type: 'radio', name: 'lead', id: 'tLead' + i, checked: i === imp.lead, onchange: () => { imp.lead = i; imp.on[i] = true; cb.checked = true; merged(); } });
+      return el('div', {}, el('label', {}, cb, el('span', { textContent: `${t.name}, ${num(t.len, 0)} m${t.dur > 0 ? `, ${num(t.dur, 0)} s` : ''}` })), el('label', {}, ra, 'Leitfahrt'));
+    }));
+    $('dlg').returnValue = ''; $('dlg').showModal(); merged();
+  });
+  function merged() {
+    let a = +$('from').value / 100, b = +$('to').value / 100; const L = imp.tracks[imp.lead].len;
+    $('oFrom').textContent = num(a * L, 0) + ' m'; $('oTo').textContent = num((1 - b) * L, 0) + ' m';
+    const on = imp.tracks.filter((_, i) => imp.on[i]), lead = imp.tracks.slice(0, imp.lead).filter((_, i) => imp.on[i]).length;
+    let msg = ''; imp.res = null; try { imp.res = Gpx.merge(on, lead, a, b); } catch (e) { msg = e.message; }
+    if (imp.res) msg = `${num(imp.res.line.length * 2, 0)} m Linie aus ${imp.res.runs} ${imp.res.runs === 1 ? 'Fahrt' : 'Fahrten'}. ` + (imp.use ? 'Die Höhen kommen aus dem Geländemodell.' : (imp.miss ? 'Die Fahrten liegen nicht im geladenen Geländemodell. ' : '') + (wantOnline() ? 'Die Höhen lädt der Planer aus dem Internet.' : 'Die Höhen kommen aus dem GPS und sind nur grob.')) + ' Die bisherige Linie mit ihren Sprüngen wird ersetzt.';
+    $('dlgInfo').textContent = msg; $('take').disabled = !imp.res;
+    const c = $('preview'), g = fitCanvas(c), all = imp.tracks.flatMap(t => t.pts), mm = k => all.reduce((r, p) => [Math.min(r[0], p[k]), Math.max(r[1], p[k])], [Infinity, -Infinity]), [x0, x1] = mm('x'), [y0, y1] = mm('y');
+    const k = Math.min((c.clientWidth - 20) / (x1 - x0 || 1), (c.clientHeight - 20) / (y1 - y0 || 1)), X = p => c.clientWidth / 2 + (p.x - (x0 + x1) / 2) * k, Y = p => c.clientHeight / 2 - (p.y - (y0 + y1) / 2) * k;
+    const ln = (pts, col, w) => { g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(X(p), Y(p)) : g.moveTo(X(p), Y(p))); g.strokeStyle = col; g.lineWidth = w; g.stroke(); };
+    imp.tracks.forEach((t, i) => ln(t.pts, imp.on[i] ? css('--soil') : css('--line'), 1)); if (imp.res) { ln(imp.res.line, css('--tape'), 3); g.beginPath(); g.arc(X(imp.res.line[0]), Y(imp.res.line[0]), 6, 0, 7); g.fillStyle = css('--ink'); g.fill(); }
+  }
+  $('from').oninput = $('to').oninput = $('online').onchange = merged;
+  function wantOnline() { return !imp.use && !nonlocal && $('online').checked; }
+  $('take').onclick = () => $('dlg').close('ok'); $('drop').onclick = () => $('dlg').close('');
+  $('dlg').onclose = async () => {
+    if ($('dlg').returnValue !== 'ok' || !imp || !imp.res) { imp = null; return; }
+    const { res, use, o, tracks, lead, zone } = imp, online = wantOnline(); imp = null; $('dlg').returnValue = '';
+    try {
+      let mv = p => p, t = P.terrain;
+      if (use) t.zone = zone;
+      let failed = '';
+      if (online) {
+        note('Gelände wird geladen …'); const m = k => res.line.map(p => p[k]), span = k => Math.max(...m(k)) - Math.min(...m(k)), pad = 80, px = Math.max(pad, 160 - span('x') / 2), py = Math.max(pad, 160 - span('y') / 2);
+        try { t = await Maps.terrain(Maps.frame(o.x + Math.min(...m('x')) - px, o.y + Math.min(...m('y')) - py, o.x + Math.max(...m('x')) + px, o.y + Math.max(...m('y')) + py, zone)); t.map = firstMap(); const dx = o.x - t.x0, dy = o.y - t.y0; mv = p => ({ ...p, x: p.x + dx, y: p.y + dy }); } catch (e) { failed = e.message + ' Die Höhen kommen deshalb grob aus dem GPS. '; }
+      }
+      if (!use && (!online || failed)) { t = Gpx.terrainFromLine(res.line, o.x, o.y); const sh = t.shift; mv = p => ({ ...p, x: p.x - sh.x, y: p.y - sh.y }); t.zone = zone; }
+      remember(); P.terrain = t; P.points = res.points.map(mv).map(p => inside(p.x, p.y)); P.features = []; P.measured = res.line.map(mv).filter(p => Number.isFinite(p.v)).map(p => ({ x: p.x, y: p.y, v: p.v })); P.name = tracks[lead].name.slice(0, 60);
+      const v = P.measured.slice(0, 5); if (v.length) P.rider.v0 = Math.round(v.reduce((a, q) => a + q.v, 0) / v.length * 10) / 10;
+      sel = -1; cursor = null; terrainChanged(); update(); note(failed + 'Linie übernommen. Zieh die Punkte zurecht und setze deine Sprünge.');
+    } catch (e) { note(e.message); }
+  };
+  $('calibrate').onclick = () => { const c = T.calibrate(D, P.rider, P.maxEfh, measured); if (!c) return note('Zu wenige Tempowerte im GPS.'); remember(); P.rider.crr = c.crr; P.rider.v0 = c.v0; update(); note(`Rollwiderstand ${num(c.crr, 4)}, Starttempo ${kmh(c.v0)}. Mittlere Abweichung vom GPS: ${num(c.rms * 3.6)} km/h. Bremsen und Treten stecken mit drin.`); };
+
+  picked('fJson', async ([f]) => {
+    const bad = () => { throw new Error('Das ist keine gültige Projektdatei.'); }; let q; try { q = JSON.parse(await f.text()); } catch { bad(); }
+    const t = q.terrain, fin = (...a) => a.every(Number.isFinite), types = Object.keys(T.TYPES);
+    if (q.format !== 'trail-planer' || !t || !fin(t.nx, t.ny, t.cell, t.x0, t.y0) || !Array.isArray(q.points) || !q.points.every(p => fin(p.x, p.y)) || !Array.isArray(q.features) || !q.features.every(e => types.includes(e.type) && fin(e.s, ...Object.keys(T.DEFAULTS[e.type]).map(k => e[k]))) || !q.rider || !fin(q.width, q.smoothing, q.maxEfh, q.rider.mass, q.rider.cda, q.rider.crr, q.rider.v0, q.rider.vmax)) bad();
+    const z = new Float32Array(Uint8Array.from(atob(t.z), c => c.charCodeAt(0)).buffer); if (z.length !== t.nx * t.ny) bad();
+    if (t.map && !(t.map.key in Maps.BASE && (t.map.url == null || /^data:image\/jpeg;base64,/.test(t.map.url)))) t.map = null;
+    if (t.online && !/^https:\/\//.test(t.online.link)) t.online = null;
+    remember(); delete q.format; P = { ...q, name: String(q.name).slice(0, 60), measured: Array.isArray(q.measured) ? q.measured : [], terrain: { ...t, z } }; sel = -1; cursor = null; terrainChanged(); update(); note('Projekt geöffnet.');
+  });
+  const hosted = window.claude && window.claude.use ? window.claude.use('downloads').catch(() => null) : null;
+  async function offer(ext, data, type) {
+    const filename = (P.name.replace(/[^\p{L}\p{N}_-]+/gu, '-').replace(/^-+|-+$/g, '') || 'trail') + ext;
+    if (hosted) { const d = await hosted; if (!d) return note('Herunterladen ist in dieser Ansicht nicht möglich.'); try { await d.save({ filename, data }); } catch { note('Die Datei wurde nicht gespeichert.'); } return; }
+    const a = el('a', { href: URL.createObjectURL(new Blob([data], { type })), download: filename }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  $('xJson').onclick = () => { const b = new Uint8Array(P.terrain.z.buffer, P.terrain.z.byteOffset, P.terrain.z.byteLength); let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); offer('.json', JSON.stringify({ format: 'trail-planer', ...P, terrain: { ...P.terrain, z: btoa(s) } }), 'application/json'); };
+  $('xCsv').onclick = () => {
+    if (!D) return note('Es gibt noch keine Linie.'); const t = P.terrain, n = (v, k) => v == null ? '' : v.toFixed(k).replace(/^-(0\.0+)$/, '$1').replace('.', ','), rows = ['Station (m);Rechtswert;Hochwert;Gelände (m);Soll (m);Auftrag + / Abtrag - (m);Tempo (km/h);Bemerkung'];
+    const lips = new Map(D.feats.filter(f => f.fits).map(f => [f.i0, `${T.TYPES[f.f.type]} ${f.f.type === 'roller' ? 'Mitte' : 'Absprungkante'}`])); D.feats.forEach(f => { if (f.fits && f.f.type !== 'roller') lips.set(Math.round((f.s + f.f.gap) / DS), `${T.TYPES[f.f.type]} Landekante`); });
+    for (let i = 0; i < D.n; i++) if (i % 10 === 0 || lips.has(i) || i === D.n - 1) rows.push([n(i * DS, 1), n(t.x0 + D.x[i], 2), n(t.y0 + D.y[i], 2), n(D.ground[i], 2), n(D.z[i], 2), n(D.z[i] - D.ground[i], 2), S.speed[i] == null ? '' : n(S.speed[i] * 3.6, 0), lips.get(i) || ''].join(';'));
+    offer('.csv', '\ufeff' + rows.join('\r\n'), 'text/csv');
+  };
+  $('xDxf').onclick = () => {
+    if (!D || !SEC) return note('Es gibt noch keine Linie.'); const t = P.terrain, o = ['0', 'SECTION', '2', 'ENTITIES'];
+    for (const [layer, u] of [['ACHSE', 0], ['RAND_LINKS', SEC.half], ['RAND_RECHTS', -SEC.half]]) { o.push('0', 'POLYLINE', '8', layer, '66', '1', '10', '0', '20', '0', '30', '0', '70', '8'); for (const q of SEC.list) o.push('0', 'VERTEX', '8', layer, '10', (t.x0 + D.x[q.i] + q.nx * u).toFixed(3), '20', (t.y0 + D.y[q.i] + q.ny * u).toFixed(3), '30', D.z[q.i].toFixed(3), '70', '32'); o.push('0', 'SEQEND', '8', layer); }
+    o.push('0', 'ENDSEC', '0', 'EOF'); offer('.dxf', o.join('\r\n') + '\r\n', 'application/dxf');
+  };
+  $('blank').onclick = () => { remember(); P.points = []; P.features = []; P.measured = []; sel = -1; cursor = null; update(); setView('map'); setMode('draw'); };
+
+  // ---------- Start ----------
+  const ro = new ResizeObserver(() => paint()); ro.observe($('view')); ro.observe($('chart'));
+  new MutationObserver(() => { paint(); if (P) panel(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  P = demo(); compute(true); terrainChanged(); setMode('move'); setView('map'); panel();
+  load().then(q => { if (q && !past.length) { P = q; terrainChanged(); update(); } });
+}

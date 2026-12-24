@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Trail-Planer</title>
+<meta name="claude:search" content="Ein Planungswerkzeug für Bike-Trails. GPX-Fahrten und Geländemodelle importieren, die Linie auf einer Reliefkarte ziehen, Tables, Doubles, Drops und Roller setzen. Zeigt Tempo, Flugbahn, Airtime, Fallhöhe, Kurven und Erdmassen in Karte, 3D und Längsprofil. Ähnlich wie Software für Trailbau und Sprungberechnung.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1><input id="name" aria-label="Projektname" maxlength="60"></h1>
+  <button id="undo">Rückgängig</button><button id="redo">Wiederholen</button>
+</header>
+<p id="note" role="status" hidden></p>
+<main>
+  <section class="stage">
+    <div class="tools">
+      <div class="seg" id="views"><button data-view="map">Karte</button><button data-view="gl">3D</button></div>
+      <div class="seg" id="modes" aria-label="Werkzeug">
+        <button data-mode="move">Verschieben</button><button data-mode="draw">Weiterzeichnen</button><button data-mode="add">Punkt einfügen</button><button data-mode="del">Punkt löschen</button>
+      </div>
+      <button id="fit">Einpassen</button><button id="play" class="main">Fahrt abspielen</button>
+    </div>
+    <div id="view"><canvas id="map" aria-label="Karte des Trails"></canvas><canvas id="gl" aria-label="3D-Ansicht" hidden></canvas><div id="tags"></div><p id="hint"></p><p id="credit"></p></div>
+    <canvas id="chart" aria-label="Längsprofil mit Tempo"></canvas>
+    <dl id="facts"></dl>
+  </section>
+  <aside>
+    <details open><summary>Fahrten und Gelände</summary>
+      <div class="row"><label class="btn main">GPX laden<input id="fGpx" type="file" multiple></label><label class="btn">Eigenes Gelände laden<input id="fTerrain" type="file" multiple></label></div>
+      <div id="place"><label for="q">Oder Gegend laden: Ort oder Koordinaten</label><div class="row"><input id="q" type="search" placeholder="50.123, 9.456" autocomplete="off"><select id="size" aria-label="Kantenlänge"><option value="400">400 m</option><option value="800" selected>800 m</option><option value="1500">1,5 km</option></select><button id="go" type="button">Laden</button></div></div>
+      <div id="hits"></div>
+      <label class="pick" for="base">Kartenbild <select id="base"></select></label>
+      <p id="offlineInfo" hidden>In dieser Ansicht sind Online-Karten gesperrt. GPX-Fahrten bekommen hier nur grobe GPS-Höhen. Für Karte und genaues Gelände: Strecke am PC in der lokalen Version laden, dort die Projektdatei sichern und sie hier unter „Speichern und Export“ öffnen.</p>
+      <p id="terrainInfo"></p>
+      <div id="calib" hidden><button id="calibrate">Reibung an GPS-Tempo anpassen</button></div>
+    </details>
+    <details open><summary>Sprünge und Roller</summary>
+      <div class="row" id="adders"></div>
+      <div id="feats"></div>
+      <div id="editor"></div>
+    </details>
+    <details><summary>Fahrer und Vorgaben</summary><div class="fields" id="settings"></div></details>
+    <details><summary>Kurven</summary><div id="corners"></div></details>
+    <details><summary>Speichern und Export</summary>
+      <p>Der Planer speichert automatisch in diesem Browser. Für ein anderes Gerät oder als Sicherung brauchst du die Projektdatei.</p>
+      <div class="row"><button id="xJson">Projektdatei sichern</button><label class="btn">Projektdatei öffnen<input id="fJson" type="file"></label><button id="xCsv">Absteckliste (CSV)</button><button id="xDxf">Linien für CAD (DXF)</button><button id="blank">Linie leeren</button></div>
+    </details>
+    <p class="warn">Die Berechnung ist eine Planungshilfe mit vereinfachter Physik. Prüfe jeden Sprung vor Ort und taste dich langsam heran. Baue nur mit Erlaubnis des Grundeigentümers.</p>
+  </aside>
+</main>
+<dialog id="dlg">
+  <div>
+    <h2>Fahrten übernehmen</h2>
+    <canvas id="preview"></canvas>
+    <p>Die Leitfahrt gibt den Ausschnitt vor. Angehakte Fahrten in gleicher Richtung werden mit ihr gemittelt.</p>
+    <div id="tracks"></div>
+    <label>Anfang kürzen <output id="oFrom"></output><input id="from" type="range" min="0" max="100" step="0.5" value="0"></label>
+    <label>Ende kürzen <output id="oTo"></output><input id="to" type="range" min="0" max="100" step="0.5" value="100"></label>
+    <label class="check" id="onlineRow"><input id="online" type="checkbox" checked> Gelände für diese Gegend aus dem Internet laden (Mapterhorn)</label>
+    <p id="dlgInfo"></p>
+    <div class="row"><button id="take" type="button" class="main">Linie übernehmen</button><button id="drop" type="button">Abbrechen</button></div>
+  </div>
+</dialog>
+<script src="core.js"></script><script src="gpx.js"></script><script src="maps.js"></script><script src="view3d.js"></script><script src="app.js"></script>
+</body>
+</html>
