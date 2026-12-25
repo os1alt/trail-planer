@@ -67,3 +67,22 @@ test('Abgleich findet den Rollwiderstand wieder', () => {
   const m = []; for (let i = 0; i < d.n; i += 50) m.push({ i, v: r.speed[i] });
   near(T.calibrate(d, { ...p.rider, crr: 0.02 }, 1, m).crr, 0.04, 0.003);
 });
+test('Tretleistung beschleunigt', () => {
+  const r = { mass: 85, cda: 0, crr: 0, v0: 5, vmax: 99, power: 200 }, { r: s, d } = run(proj({ rider: r }));
+  near(s.vEnd, Math.cbrt(125 + 3 * 200 / 85 * d.length), 0.02); // v² dv = P/m ds
+});
+test('Anlieger: Außenseite höher, Massen ausgeglichen, Sprünge bleiben eben', () => {
+  const pts = []; for (let k = 0; k <= 12; k++) pts.push({ x: 50 + 8 * Math.cos(k * Math.PI / 12), y: 10 + 8 * Math.sin(k * Math.PI / 12) });
+  const p = proj({ points: pts }), { d, r } = run(p), t = T.banking(d, r, 35), m = T.sections(p, d, 0.3, 1.25, t), q = m.list[m.list.length >> 1].pts;
+  near(Math.atan(t[d.n >> 1]) * 180 / Math.PI, Math.atan(64 / T.G / 8) * 180 / Math.PI - 15, 1);
+  assert.ok(q.find(e => e.u === -1).z > 100.3 && q.find(e => e.u === 1).z < 99.7); // Linkskurve: rechts außen
+  near(m.cut, m.fill, m.fill * 0.05); assert.ok(T.banking(d, r, 0).every(e => e === 0));
+});
+test('Wasser: sammelt sich im Tal, Senken laufen über, Masse bleibt erhalten', () => {
+  const nx = 61, ny = 81, z = new Float32Array(nx * ny); for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) z[j * nx + i] = Math.abs(i - 30) * 0.3 + j * 0.2 - (Math.hypot(i - 30, j - 40) < 3 ? 2 : 0);
+  const t = { nx, ny, cell: 1, x0: 0, y0: 0, z }, w = T.water(t);
+  let out = 0; w.to.forEach((k, i) => { if (k < 0) out += w.acc[i]; }); near(out, nx * ny, 1);
+  assert.ok(w.acc[10 * nx + 30] > 2000, String(w.acc[10 * nx + 30])); assert.ok(w.acc[10 * nx + 10] < 200);
+  const d = T.design(proj({ terrain: t, points: [{ x: 5, y: 15 }, { x: 55, y: 15 }] })), s = T.wetSpots(d, w, 500);
+  assert.equal(s.cross.length, 1); near(s.cross[0].s, 25, 1.5); assert.equal(s.sinks.length, 1); near(s.sinks[0].s, 25, 1);
+});

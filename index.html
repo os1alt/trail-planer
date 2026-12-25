@@ -20,9 +20,9 @@
       <div class="seg" id="modes" aria-label="Werkzeug">
         <button data-mode="move">Verschieben</button><button data-mode="draw">Weiterzeichnen</button><button data-mode="add">Punkt einfügen</button><button data-mode="del">Punkt löschen</button>
       </div>
-      <button id="fit">Einpassen</button><button id="play" class="main">Fahrt abspielen</button>
+      <button id="water" aria-pressed="false">Wasser</button><button id="pov" aria-pressed="false" hidden>Fahrersicht</button><button id="fit">Einpassen</button><button id="play" class="main">Fahrt abspielen</button>
     </div>
-    <div id="view"><canvas id="map" aria-label="Karte des Trails"></canvas><canvas id="gl" aria-label="3D-Ansicht" hidden></canvas><div id="tags"></div><p id="hint"></p><p id="credit"></p></div>
+    <div id="view"><canvas id="map" aria-label="Karte des Trails"></canvas><canvas id="gl" aria-label="3D-Ansicht" hidden></canvas><div id="tags"></div><p id="speed" hidden></p><p id="hint"></p><p id="credit"></p></div>
     <canvas id="chart" aria-label="Längsprofil mit Tempo"></canvas>
     <dl id="facts"></dl>
   </section>
@@ -42,10 +42,12 @@
       <div id="editor"></div>
     </details>
     <details><summary>Fahrer und Vorgaben</summary><div class="fields" id="settings"></div></details>
-    <details><summary>Kurven</summary><div id="corners"></div></details>
+    <details id="crossBox"><summary>Querschnitt</summary><canvas id="cross" aria-label="Querschnitt der Strecke"></canvas><p id="crossInfo"></p><input id="crossPos" type="range" min="0" max="100" step="0.3" value="0" aria-label="Station des Querschnitts"></details>
+    <details><summary>Wasser</summary><div id="wet"></div></details>
+    <details><summary>Kurven und Anlieger</summary><div id="corners"></div></details>
     <details><summary>Speichern und Export</summary>
       <p>Der Planer speichert automatisch in diesem Browser. Für ein anderes Gerät oder als Sicherung brauchst du die Projektdatei.</p>
-      <div class="row"><button id="xJson">Projektdatei sichern</button><label class="btn">Projektdatei öffnen<input id="fJson" type="file"></label><button id="xCsv">Absteckliste (CSV)</button><button id="xDxf">Linien für CAD (DXF)</button><button id="blank">Linie leeren</button></div>
+      <div class="row"><button id="xJson">Projektdatei sichern</button><label class="btn">Projektdatei öffnen<input id="fJson" type="file"></label><button id="xCsv">Absteckliste (CSV)</button><button id="xGpx">Route fürs Handy (GPX)</button><button id="xDxf">Linien für CAD (DXF)</button><button id="xObj">3D-Modell (OBJ)</button><button id="blank">Linie leeren</button></div>
     </details>
     <p class="warn">Die Berechnung ist eine Planungshilfe mit vereinfachter Physik. Prüfe jeden Sprung vor Ort und taste dich langsam heran. Baue nur mit Erlaubnis des Grundeigentümers.</p>
   </aside>

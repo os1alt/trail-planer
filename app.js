@@ -9,12 +9,13 @@
   const VERDICT = { ok: 'passt', short: 'zu kurz', long: 'zu weit', hard: 'harte Landung' };
 
   let P, D = null, S = null, slow = null, fast = null, SEC = null, windows = new Map(), measured = [];
+  let TILT = [], waterOn = false, pov = false;
   let sel = -1, mode = 'move', view = 'map', cursor = null, rideT = null, glv = null, glDirty = true, glFresh = true;
   const past = [], future = [];
 
   // ---------- Projekt ----------
   function demo() {
-    const p = { name: 'Beispiel-Trail', terrain: { ...T.demoTerrain(), demo: true }, smoothing: 8, width: 1.8, maxEfh: 1, rider: { mass: 85, cda: 0.55, crr: 0.035, v0: 4, vmax: 10 }, measured: [], features: [],
+    const p = { name: 'Beispiel-Trail', terrain: { ...T.demoTerrain(), demo: true }, smoothing: 8, width: 1.8, maxEfh: 1, maxBank: 35, rider: { power: 0, mass: 85, cda: 0.55, crr: 0.035, v0: 4, vmax: 10 }, measured: [], features: [],
       points: [[62, 212], [60, 190], [64, 165], [72, 142], [88, 126], [94, 112], [80, 100], [58, 92], [46, 78], [54, 62], [62, 40], [64, 12]].map(([x, y]) => ({ x, y })) };
     p.features = [{ type: 'roller', s: 22, ...T.DEFAULTS.roller }, { type: 'table', s: 48, ...T.DEFAULTS.table }, { type: 'drop', s: 134, ...T.DEFAULTS.drop }, { type: 'double', s: 192, ...T.DEFAULTS.double }];
     p.features.forEach((f, i) => { if (f.type !== 'roller') f.gap = T.fitGap(p, i) ?? f.gap; });
@@ -66,7 +67,7 @@
     if (!full) return;
     slow = T.simulate(D, { ...r, v0: r.v0 * 0.9, crr: r.crr * 1.3 }, P.maxEfh);
     fast = T.simulate(D, { ...r, v0: r.v0 * 1.1, crr: r.crr * 0.7 }, P.maxEfh);
-    SEC = T.sections(P, D);
+    TILT = T.banking(D, S, P.maxBank ?? 35); SEC = T.sections(P, D, 0.3, 1.25, TILT);
     windows = new Map(D.feats.filter(f => f.fits && f.f.type !== 'roller').map(f => [f.idx, T.speedWindow(D, f, r, P.maxEfh)]));
     measured = (P.measured || []).map(q => ({ ...nearest(q.x, q.y), v: q.v })).filter(q => q.dist < 6 && Number.isFinite(q.v)).sort((a, b) => a.i - b.i);
   }
@@ -166,6 +167,18 @@
     const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
     cam.x = (x0 + x1) / 2; cam.y = (y0 + y1) / 2; cam.k = Math.min(c.clientWidth / (x1 - x0 + 24), c.clientHeight / (y1 - y0 + 24)); glFresh = true; glDirty = true; paint();
   }
+  // Fließwege werden erst berechnet, wenn sie gebraucht werden; erfundene GPS-Höhen taugen dafür nicht
+  const WATER_MIN = 500, waters = new WeakMap();
+  function flow() {
+    const t = P.terrain; if (t.coarse) return null;
+    if (!waters.has(t)) {
+      const w = T.water(t), p = new Path2D(), big = new Path2D();
+      for (let k = 0; k < w.acc.length; k++) if (w.acc[k] >= WATER_MIN && w.to[k] >= 0) { const q = w.acc[k] >= WATER_MIN * 8 ? big : p, a = k % w.nx, b = w.to[k] % w.nx; q.moveTo(a * w.cell, (k - a) / w.nx * w.cell); q.lineTo(b * w.cell, (w.to[k] - b) / w.nx * w.cell); }
+      waters.set(t, { ...w, small: p, big });
+    }
+    return waters.get(t);
+  }
+  $('water').onclick = () => { if (!waterOn && !flow()) return note('Für Wasserläufe braucht es ein Geländemodell. GPS-Höhen sind dafür zu ungenau.'); waterOn = !waterOn; $('water').setAttribute('aria-pressed', waterOn); if (view !== 'map') setView('map'); paint(); };
   const toScr = (x, y) => [$('view').clientWidth / 2 + (x - cam.x) * cam.k, $('view').clientHeight / 2 - (y - cam.y) * cam.k];
   const toWorld = (x, y) => [cam.x + (x - $('view').clientWidth / 2) / cam.k, cam.y - (y - $('view').clientHeight / 2) / cam.k];
   const xyAt = s => { const f = T.clamp(s / DS, 0, D.n - 1), i = Math.min(Math.floor(f), D.n - 2), u = f - i; return [D.x[i] + (D.x[i + 1] - D.x[i]) * u, D.y[i] + (D.y[i + 1] - D.y[i]) * u]; };
@@ -175,8 +188,9 @@
   function draw() {
     const pos = rideT != null && S ? at(rideT) : null;
     if (view === 'map') drawMap(pos); else draw3d(pos);
-    drawChart(pos); drawTags();
-    $('hint').textContent = pos ? `${kmh(pos.v)}${pos.air ? ' in der Luft' : ''}` : view === 'gl' ? 'Ziehen dreht, zwei Finger oder rechte Maustaste verschiebt, Mausrad zoomt'
+    drawChart(pos); drawTags(); drawCross(pos);
+    $('speed').hidden = !pos; if (pos) $('speed').textContent = kmh(pos.v);
+    $('hint').textContent = pos ? `Station ${num(pos.s, 0)} m${pos.air ? ', in der Luft' : ''}` : view === 'gl' && pov ? 'Tippe ins Höhenprofil, um die Stelle zu wechseln' : view === 'gl' ? 'Ziehen dreht, zwei Finger oder rechte Maustaste verschiebt, Mausrad zoomt'
       : { move: 'Punkte ziehen, Karte verschieben, mit Mausrad oder zwei Fingern zoomen', draw: 'Tippe auf die Karte, um die Linie zu verlängern', add: 'Tippe auf die Linie, um einen Punkt einzufügen', del: 'Tippe auf einen Punkt, um ihn zu löschen' }[mode];
   }
   function drawMap(pos) {
@@ -184,7 +198,10 @@
     g.imageSmoothingEnabled = true;
     if (mapImg) { const [a, b] = toScr(0, (t.ny - 1) * t.cell); g.imageSmoothingQuality = 'high'; g.drawImage(mapImg, a, b, (t.nx - 1) * t.cell * k, (t.ny - 1) * t.cell * k); g.globalAlpha = 0.35; g.globalCompositeOperation = 'multiply'; }
     g.drawImage(relief, x, y, relief.width * c * k, relief.height * c * k); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
-    g.save(); const [ox, oy] = toScr(0, 0); g.translate(ox, oy); g.scale(k, -k); g.lineWidth = 0.8 / k; g.strokeStyle = '#6b4a3388'; g.stroke(contour); g.restore();
+    g.save(); const [ox, oy] = toScr(0, 0); g.translate(ox, oy); g.scale(k, -k); g.lineWidth = 0.8 / k; g.strokeStyle = '#6b4a3388'; g.stroke(contour);
+    if (waterOn && flow()) { const w = flow(); g.lineCap = 'round'; g.strokeStyle = '#0a5fb4'; g.lineWidth = Math.min(1.8 / k, 1.5); g.stroke(w.small); g.lineWidth = 3.5 / k; g.stroke(w.big); }
+    g.restore();
+    if (SEC && D) footprint(g);
     if (D) {
       g.lineCap = g.lineJoin = 'round';
       const path = (a, b, st) => { g.beginPath(); for (let i = a; i <= b; i += st) { const q = toScr(D.x[i], D.y[i]); i === a ? g.moveTo(...q) : g.lineTo(...q); } };
@@ -199,13 +216,34 @@
     const W = $('view').clientWidth, m = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].find(q => q * k > 60) || 2000;
     g.fillStyle = '#231b16'; g.fillRect(W - 16 - m * k, 26, m * k, 3); g.font = '13px system-ui'; g.textAlign = 'right'; g.fillText(`${m} m, Höhenlinien alle ${num(contourStep, contourStep < 1 ? 1 : 0)} m`, W - 16, 20);
   }
+  // Baufläche: wie weit Auftrag (grün) und Abtrag (rot) neben die Strecke reichen
+  function footprint(g) {
+    g.lineWidth = Math.max(1, cam.k * 0.12);
+    for (const [up, col] of [[true, '#1c7040'], [false, '#c42a12']]) {
+      g.beginPath();
+      for (const q of SEC.list) for (const side of [1, -1]) {
+        let e = null; for (const p of q.pts) if (p.u * side >= SEC.half - 0.01 && Math.abs(p.z - p.g) > 0.05 && (p.z > p.g) === up && (!e || p.u * side > e.u * side)) e = p;
+        if (e) { const a = SEC.half * side; g.moveTo(...toScr(D.x[q.i] + q.nx * a, D.y[q.i] + q.ny * a)); g.lineTo(...toScr(e.x + q.nx * side * 0.15, e.y + q.ny * side * 0.15)); }
+      }
+      g.strokeStyle = col; g.stroke();
+    }
+  }
+  // Blick des Fahrers: Augen 1,5 m über der Strecke, Ziel 7 m voraus
+  let eyeZ = null;
+  function riderView(pos) {
+    const s = T.clamp(pos.s, 0, D.length - 0.5), a = xyAt(s), b = xyAt(Math.min(D.length, s + 7)), l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, dx = (b[0] - a[0]) / l * 7, dy = (b[1] - a[1]) / l * 7;
+    const z = pos.z + 1.5, tz = T.zAt(D, Math.min(D.length, s + 7)) + 0.9; eyeZ = eyeZ == null || Math.abs(eyeZ - tz) > 4 ? tz : eyeZ + (tz - eyeZ) * 0.15;
+    return { eye: [a[0], a[1], z], target: [a[0] + dx, a[1] + dy, eyeZ] };
+  }
+  $('pov').onclick = () => { pov = !pov; eyeZ = null; $('pov').setAttribute('aria-pressed', pov); paint(); };
   function draw3d(pos) {
     const c = $('gl'), r = Math.min(2, devicePixelRatio || 1), w = Math.round(c.clientWidth * r), h = Math.round(c.clientHeight * r);
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
     if (!glv) { glv = View3D.create(c); if (glv && mapImg) glv.setMap(mapImg); }
     if (!glv) { note('3D ist in diesem Browser nicht verfügbar (WebGL fehlt).'); setView('map'); return; }
     if (glDirty && (SEC || !D)) { glv.setScene(P.terrain, D, SEC, S ? S.jumps : [], speedRgb, S, !glFresh); glDirty = glFresh = false; }
-    glv.render(pos ? [...xyAt(pos.s), pos.z] : null);
+    const here = pos || (pov && D ? { s: cursor ?? 0, z: T.zAt(D, cursor ?? 0) } : null);
+    glv.render(pos ? [...xyAt(pos.s), pos.z] : null, pov && here ? riderView(here) : null);
   }
   const tagEls = [];
   function drawTags() {
@@ -246,6 +284,20 @@
     g.fillStyle = soft; g.textAlign = 'center'; const tick = [10, 20, 50, 100, 200, 500, 1000].find(q => D.length / q <= W / 90) || 2000; for (let s = 0; s <= D.length; s += tick) g.fillText(s + ' m', T.clamp(X(s), L, R - 16), H - 8);
     const s = pos ? pos.s : cursor; if (s != null) { g.strokeStyle = ink; g.lineWidth = 1; g.beginPath(); g.moveTo(X(s), zT); g.lineTo(X(s), vB); g.stroke(); }
   }
+
+  function drawCross(pos) {
+    if (!$('crossBox').open || !D || !SEC) return;
+    const s = pos ? pos.s : cursor ?? 0, q = SEC.list[T.clamp(Math.round(s / 0.3), 0, SEC.list.length - 1)], c = $('cross'), g = fitCanvas(c), W = c.clientWidth, H = c.clientHeight;
+    const pts = q.pts.filter(p => Math.abs(p.u) <= SEC.half + 3.5), mid = D.z[q.i], k = Math.min(W / (2 * SEC.half + 7), H / 5), X = u => W / 2 - u * k, Z = z => H * 0.62 - (z - mid) * k; // links = links in Fahrtrichtung
+    g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(X(p.u), Z(p.z)) : g.moveTo(X(p.u), Z(p.z))); g.lineTo(X(pts[pts.length - 1].u), H); g.lineTo(X(pts[0].u), H); g.fillStyle = css('--soil'); g.fill();
+    g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(X(p.u), Z(p.g)) : g.moveTo(X(p.u), Z(p.g))); g.strokeStyle = css('--ink'); g.lineWidth = 1.5; g.setLineDash([4, 3]); g.stroke(); g.setLineDash([]);
+    g.beginPath(); for (const e of [SEC.half, -SEC.half]) { const y = Z(mid - (TILT[q.i] || 0) * e); e > 0 ? g.moveTo(X(e), y) : g.lineTo(X(e), y); } g.strokeStyle = css('--tape'); g.lineWidth = 4; g.stroke();
+    g.fillStyle = css('--ink'); g.fillRect(12, 14, k, 3); g.font = '13px system-ui'; g.fillText('1 m', 12, 32);
+    const b = Math.atan(TILT[q.i] || 0) * 180 / Math.PI, dz = mid - D.ground[q.i];
+    $('crossInfo').textContent = `Station ${num(q.s)} m, ${Math.abs(dz) < 0.05 ? 'Mitte auf Geländehöhe' : `Mitte ${num(Math.abs(dz), 2)} m ${dz > 0 ? 'über' : 'unter'} dem Gelände`}${Math.abs(b) > 2 ? `, Anlieger ${num(Math.abs(b), 0)}° (außen ${b > 0 ? 'rechts' : 'links'})` : ''}. Blick in Fahrtrichtung, gestrichelt: heutiges Gelände.`;
+    const r = $('crossPos'); r.max = D.length; if (document.activeElement !== r || pos) r.value = s;
+  }
+  $('crossPos').oninput = e => { cursor = e.target.valueAsNumber; paint(); }; $('crossBox').ontoggle = () => paint();
 
   // Einzelner Sprung, Höhe und Länge im gleichen Maßstab
   function drawJump(c) {
@@ -290,15 +342,18 @@
     }));
     if (S && S.stall != null) $('feats').prepend(el('p', { className: 'bad', textContent: `Ab ${num(S.stall, 0)} m reicht der Schwung nicht. Der Planer rechnet dort mit Schrittgeschwindigkeit weiter.` }));
     editor(); settings();
-    const cs = S ? T.corners(D, S) : [];
-    $('corners').replaceChildren(el('p', { textContent: cs.length ? 'Schräglage beim berechneten Tempo. Ab etwa 30° lohnt sich meist ein Anlieger. Anlieger sind in 3D und Erdmassen nicht enthalten.' : 'Keine Kurve unter 15 m Radius.' }),
-      ...cs.map(c => el('div', {}, el('span', { textContent: `${num(c.from, 0)} bis ${num(c.to, 0)} m, ${c.side}, Radius ${num(c.r)} m` }), el('strong', { textContent: num(c.bank, 0) + '°' }))));
+    const cs = S ? T.corners(D, S) : [], tiltOf = c => { let m = 0; for (let i = Math.round(c.from / DS); i <= c.to / DS; i++) m = Math.max(m, Math.abs(TILT[i] || 0)); return Math.atan(m) * 180 / Math.PI; };
+    const wf = D && flow(), wet = wf ? T.wetSpots(D, wf, WATER_MIN) : null, row = (a, b) => el('div', {}, el('span', { textContent: a }), el('strong', { textContent: b }));
+    $('wet').replaceChildren(el('p', { textContent: !D ? 'Noch keine Linie.' : !wf ? 'Für Wasserläufe braucht es ein Geländemodell.' : wet.cross.length + wet.sinks.length ? 'Hier solltest du Wasser ableiten. Zuflüsse von außerhalb des geladenen Geländes fehlen.' : `Kein Fließweg mit mehr als ${WATER_MIN} m² Einzugsgebiet und keine Senke auf der Linie. Zuflüsse von außerhalb des geladenen Geländes fehlen.` }),
+      ...(wet ? [...wet.cross.map(c => row(`Wasserlauf bei ${num(c.s, 0)} m`, `${num(c.area, 0)} m²`)), ...wet.sinks.map(c => row(`Senke bei ${num(c.s, 0)} m`, `${num(c.depth, 1)} m tief`))] : []));
+    $('corners').replaceChildren(el('p', { textContent: cs.length ? 'Schräglage beim berechneten Tempo. Daraus formt der Planer Anlieger. 15° hält er dabei ohne Neigung für fahrbar.' : 'Keine Kurve unter 15 m Radius.' }),
+      ...cs.map(c => el('div', {}, el('span', { textContent: `${num(c.from, 0)} bis ${num(c.to, 0)} m, ${c.side}, Radius ${num(c.r)} m` }), el('strong', { textContent: num(c.bank, 0) + '°' + (tiltOf(c) > 2 ? `, Anlieger ${num(tiltOf(c), 0)}°` : '') }))));
   }
   function editor() {
     const f = P.features[sel], box = $('editor'); box.replaceChildren(); if (!f || !D) return;
     const j = S.jumps.find(e => e.ft.idx === sel), w = windows.get(sel), cv = el('canvas'), dl = el('dl');
     const add = (a, b) => dl.append(el('div', {}, el('dt', { textContent: a }), el('dd', { textContent: b })));
-    if (f.type !== 'roller') { add('Passendes Tempo', w ? `${num(w.lo * 3.6, 0)}–${num(w.hi * 3.6, 0)} km/h` : 'keins'); if (j) { add('Absprung absolut', num(j.launch, 0) + '°'); if (j.gforce) add('Druck im Absprung', num(j.gforce) + ' g'); } }
+    if (f.type !== 'roller') { add('Passendes Tempo', w ? `${num(w.lo * 3.6, 0)}–${num(w.hi * 3.6, 0)} km/h` : 'keins'); if (j) { add('Absprung absolut', num(j.launch, 0) + '°'); const top = Math.max(...j.path.map(q => q.z)) - D.z[D.feats.find(e => e.idx === sel).i0]; add('Höchster Punkt', `${num(top)} m über Kante`); if (j.gforce) add('Druck im Absprung', num(j.gforce) + ' g'); } }
     const keys = f.type === 'roller' ? { h: ['Höhe (m)', 0.1, 2, 0.1], gap: ['Länge (m)', 1, 15, 0.1] } : f.type === 'drop' ? { ...FIELDS, angle: ['Absprungwinkel (°)', 0, 30, 1] } : FIELDS;
     const pos = el('input', { id: 'fPos', type: 'range', min: 0, max: Math.floor(D.length), step: 0.5, value: f.s }), lab = el('label', { className: 'wide' }, `Position: ${num(f.s)} m`, pos); let started = false;
     pos.oninput = () => { if (!started) { remember(); started = true; } f.s = pos.valueAsNumber; lab.firstChild.data = `Position: ${num(f.s)} m`; update(false); drawJump(cv); }; pos.onchange = () => update();
@@ -312,11 +367,11 @@
     const r = P.rider;
     $('settings').replaceChildren(field('s_v0', ['Starttempo (km/h)', 0, 60, 1], Math.round(r.v0 * 3.6), v => { r.v0 = v / 3.6; }), field('s_vm', ['Höchsttempo, bremst ab (km/h)', 10, 80, 1], Math.round(r.vmax * 3.6), v => { r.vmax = v / 3.6; }),
       field('s_m', ['Fahrer mit Rad (kg)', 20, 180, 1], r.mass, v => { r.mass = v; }), field('s_c', ['Rollwiderstand (0,02 hart, 0,06 weich)', 0.005, 0.2, 0.0025], r.crr, v => { r.crr = v; }), field('s_a', ['Luftwiderstand cwA (m²)', 0.1, 1.2, 0.05], r.cda, v => { r.cda = v; }),
-      field('s_e', ['Höchste Fallhöhe (m)', 0.2, 2, 0.1], P.maxEfh, v => { P.maxEfh = v; }), field('s_w', ['Trailbreite (m)', 0.4, 6, 0.1], P.width, v => { P.width = v; }), field('s_g', ['Boden glätten über (m)', 0, 40, 1], P.smoothing, v => { P.smoothing = v; }));
+      field('s_p', ['Tretleistung (Watt, 0 = rollen)', 0, 600, 10], r.power || 0, v => { r.power = v; }), field('s_b', ['Anlieger höchstens (°, 0 = keine)', 0, 60, 1], P.maxBank ?? 35, v => { P.maxBank = v; }), field('s_e', ['Höchste Fallhöhe (m)', 0.2, 2, 0.1], P.maxEfh, v => { P.maxEfh = v; }), field('s_w', ['Trailbreite (m)', 0.4, 6, 0.1], P.width, v => { P.width = v; }), field('s_g', ['Boden glätten über (m)', 0, 40, 1], P.smoothing, v => { P.smoothing = v; }));
   }
 
   // ---------- Bedienung ----------
-  function setView(v) { view = v; $('map').hidden = v !== 'map'; $('gl').hidden = v !== 'gl'; $('modes').hidden = v !== 'map'; document.querySelectorAll('#views button').forEach(b => b.setAttribute('aria-pressed', b.dataset.view === v)); paint(); }
+  function setView(v) { view = v; $('map').hidden = v !== 'map'; $('gl').hidden = v !== 'gl'; $('modes').hidden = v !== 'map'; $('pov').hidden = v !== 'gl'; document.querySelectorAll('#views button').forEach(b => b.setAttribute('aria-pressed', b.dataset.view === v)); paint(); }
   function setMode(m) { mode = m; document.querySelectorAll('#modes button').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === m)); paint(); }
   $('views').onclick = e => e.target.dataset.view && setView(e.target.dataset.view);
   $('modes').onclick = e => e.target.dataset.mode && setMode(e.target.dataset.mode);
@@ -374,7 +429,7 @@
   $('play').onclick = () => {
     if (playing) { playing = false; return; } if (!S) return;
     playing = true; $('play').textContent = 'Anhalten'; const t0 = performance.now();
-    const f = now => { rideT = Math.max(0, now - t0) / 1000; if (!playing || !S || rideT > S.time) { playing = false; rideT = null; $('play').textContent = 'Fahrt abspielen'; paint(); return; } draw(); requestAnimationFrame(f); }; requestAnimationFrame(f);
+    const f = now => { rideT = Math.max(0, now - t0) / 1000; if (!playing || !S || rideT > S.time) { playing = false; rideT = null; eyeZ = null; $('play').textContent = 'Fahrt abspielen'; paint(); return; } draw(); requestAnimationFrame(f); }; requestAnimationFrame(f);
   };
 
   // ---------- Dateien ----------
@@ -451,7 +506,7 @@
     const z = new Float32Array(Uint8Array.from(atob(t.z), c => c.charCodeAt(0)).buffer); if (z.length !== t.nx * t.ny) bad();
     if (t.map && !(t.map.key in Maps.BASE && (t.map.url == null || /^data:image\/jpeg;base64,/.test(t.map.url)))) t.map = null;
     if (t.online && !/^https:\/\//.test(t.online.link)) t.online = null;
-    remember(); delete q.format; P = { ...q, name: String(q.name).slice(0, 60), measured: Array.isArray(q.measured) ? q.measured : [], terrain: { ...t, z } }; sel = -1; cursor = null; terrainChanged(); update(); note('Projekt geöffnet.');
+    remember(); delete q.format; P = { ...q, name: String(q.name).slice(0, 60), measured: Array.isArray(q.measured) ? q.measured : [], maxBank: fin(q.maxBank) ? q.maxBank : 35, terrain: { ...t, z } }; sel = -1; cursor = null; terrainChanged(); update(); note('Projekt geöffnet.');
   });
   const hosted = window.claude && window.claude.use ? window.claude.use('downloads').catch(() => null) : null;
   async function offer(ext, data, type) {
@@ -470,6 +525,19 @@
     if (!D || !SEC) return note('Es gibt noch keine Linie.'); const t = P.terrain, o = ['0', 'SECTION', '2', 'ENTITIES'];
     for (const [layer, u] of [['ACHSE', 0], ['RAND_LINKS', SEC.half], ['RAND_RECHTS', -SEC.half]]) { o.push('0', 'POLYLINE', '8', layer, '66', '1', '10', '0', '20', '0', '30', '0', '70', '8'); for (const q of SEC.list) o.push('0', 'VERTEX', '8', layer, '10', (t.x0 + D.x[q.i] + q.nx * u).toFixed(3), '20', (t.y0 + D.y[q.i] + q.ny * u).toFixed(3), '30', D.z[q.i].toFixed(3), '70', '32'); o.push('0', 'SEQEND', '8', layer); }
     o.push('0', 'ENDSEC', '0', 'EOF'); offer('.dxf', o.join('\r\n') + '\r\n', 'application/dxf');
+  };
+  $('xGpx').onclick = () => {
+    const t = P.terrain; if (!D) return note('Es gibt noch keine Linie.'); if (!t.zone || t.demo) return note('Das Beispielgelände liegt an keinem echten Ort. Lade zuerst deine Gegend.');
+    const esc = v => v.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]), at = i => { const p = Gpx.fromUtm(t.x0 % 1e6 + D.x[i], t.y0 + D.y[i], t.zone); return `lat="${p.lat.toFixed(7)}" lon="${p.lon.toFixed(7)}"><ele>${D.z[i].toFixed(2)}</ele>`; };
+    const wp = [['Start', 0], ...D.feats.filter(f => f.fits).flatMap(f => f.f.type === 'roller' ? [['Roller Mitte', f.i0]] : [[T.TYPES[f.f.type] + ' Absprung', f.i0], [T.TYPES[f.f.type] + ' Landung', Math.min(D.n - 1, Math.round((f.s + f.f.gap) / DS))]]), ['Ziel', D.n - 1]];
+    const pts = []; for (let i = 0; i < D.n; i += 10) pts.push(`<trkpt ${at(i)}</trkpt>`); pts.push(`<trkpt ${at(D.n - 1)}</trkpt>`);
+    offer('.gpx', `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Trail-Planer" xmlns="http://www.topografix.com/GPX/1/1">\n${wp.map(([n, i]) => `<wpt ${at(i)}<name>${n} ${(i * DS).toFixed(0)} m</name></wpt>`).join('\n')}\n<trk><name>${esc(P.name)}</name><trkseg>\n${pts.join('\n')}\n</trkseg></trk></gpx>\n`, 'application/gpx+xml');
+  };
+  $('xObj').onclick = () => { // Oberfläche von Strecke und Böschungen, lokale Meter, Z nach oben
+    if (!D || !SEC) return note('Es gibt noch keine Linie.'); const n = SEC.list[0].pts.length, z0 = Math.floor(D.z[D.n - 1]), o = [`# Trail-Planer, Nullpunkt: ${P.terrain.x0} ${P.terrain.y0} ${z0}`];
+    for (const q of SEC.list) for (const p of q.pts) o.push(`v ${p.x.toFixed(3)} ${p.y.toFixed(3)} ${(p.z - z0).toFixed(3)}`);
+    for (let j = 0; j < SEC.list.length - 1; j++) for (let i = 1; i < n; i++) { const a = j * n + i; o.push(`f ${a} ${a + n} ${a + n + 1} ${a + 1}`); }
+    offer('.obj', o.join('\n') + '\n', 'text/plain');
   };
   $('blank').onclick = () => { remember(); P.points = []; P.features = []; P.measured = []; sel = -1; cursor = null; update(); setView('map'); setMode('draw'); };
 

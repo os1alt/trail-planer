@@ -87,16 +87,16 @@
     }
     const xy = (d, s) => { const f = Math.max(0, Math.min(d.n - 1, s * 10)), i = Math.min(Math.floor(f), d.n - 2), u = f - i; return [d.x[i] + (d.x[i + 1] - d.x[i]) * u, d.y[i] + (d.y[i + 1] - d.y[i]) * u]; };
 
-    function render(rider) {
+    function render(rider, pov) { // pov = { eye, target } in Weltkoordinaten: Blick des Fahrers
       const w = canvas.width, h = canvas.height; if (!w || !h) return;
       gl.viewport(0, 0, w, h); gl.clearColor(0.8, 0.88, 0.93, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      const cp = Math.cos(cam.pitch), back = [cp * Math.cos(cam.yaw), cp * Math.sin(cam.yaw), Math.sin(cam.pitch)], eye = cam.t.map((v, i) => v + back[i] * cam.dist);
-      const rt = norm(cross([0, 0, 1], back)), up = cross(back, rt), n = Math.max(0.2, cam.dist / 200), f = cam.dist * 6 + 400, q = 1 / Math.tan(0.42), as = Math.max(1, h / w);
+      const cp = Math.cos(cam.pitch), back = pov ? norm(pov.eye.map((v, i) => v - pov.target[i])) : [cp * Math.cos(cam.yaw), cp * Math.sin(cam.yaw), Math.sin(cam.pitch)], eye = pov ? pov.eye.map((v, i) => v - origin[i]) : cam.t.map((v, i) => v + back[i] * cam.dist);
+      const rt = norm(cross([0, 0, 1], back)), up = cross(back, rt), n = pov ? 0.15 : Math.max(0.2, cam.dist / 200), f = pov ? 2500 : cam.dist * 6 + 400, q = 1 / Math.tan(0.42), as = Math.max(1, h / w);
       const proj = [q * h / w * as, 0, 0, 0, 0, q * as, 0, 0, 0, 0, (f + n) / (n - f), -1, 0, 0, 2 * f * n / (n - f), 0].map((v, i) => i === 5 ? q : i === 0 ? q * h / w : v);
       mat = mul(proj, [rt[0], up[0], back[0], 0, rt[1], up[1], back[1], 0, rt[2], up[2], back[2], 0, -dot(rt, eye), -dot(up, eye), -dot(back, eye), 1]);
       gl.uniformMatrix4fv(M, false, new Float32Array(mat)); gl.uniform4fv(Q, uv);
       const all = meshes.slice();
-      if (rider) { dyn && free(dyn); dyn = upload(gl.POINTS, [rider[0] - origin[0], rider[1] - origin[1], rider[2] + 0.5 - origin[2]], [1, 1, 1, 0]); all.push(dyn); }
+      if (rider && !pov) { dyn && free(dyn); dyn = upload(gl.POINTS, [rider[0] - origin[0], rider[1] - origin[1], rider[2] + 0.5 - origin[2]], [1, 1, 1, 0]); all.push(dyn); }
       for (const o of all) {
         gl.bindBuffer(gl.ARRAY_BUFFER, o.p); gl.vertexAttribPointer(P, 3, gl.FLOAT, false, 0, 0);
         gl.bindBuffer(gl.ARRAY_BUFFER, o.c); gl.vertexAttribPointer(C, 4, gl.FLOAT, false, 0, 0);

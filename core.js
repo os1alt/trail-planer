@@ -260,7 +260,7 @@
         continue;
       }
       const dz = d.z[i + 1] - d.z[i], dl = Math.hypot(DS, dz);
-      const v2 = v * v - 2 * G * dz - 2 * rider.crr * G * DS - 2 * k * v * v * dl;
+      const v2 = v * v + 2 * (rider.power || 0) / (rider.mass * v) * dl - 2 * G * dz - 2 * rider.crr * G * DS - 2 * k * v * v * dl;
       let nv = Math.sqrt(Math.max(0, v2));
       if (nv < V_MIN) { stall ??= i * DS; nv = V_MIN; }
       nv = Math.min(nv, rider.vmax);
@@ -292,16 +292,31 @@
   }
 
   // ---------- Querprofile & Massen ----------
-  function sections(p, d, step = 0.3, bank = 1.25) { // Böschung 1:1,25
+  // Querneigung für Anlieger: nötige Schräglage minus 15°, die der Reifen auf ebenem Boden hält.
+  // Ergebnis je Station: Anstieg quer zur Fahrt (positiv = rechte Seite höher, also Linkskurve).
+  function banking(d, sim, maxBank) {
+    const t = new Array(d.n).fill(0);
+    if (!(maxBank > 0)) return t;
+    const flat = new Uint8Array(d.n);
+    for (const f of d.feats) if (f.fits) for (let i = Math.max(0, Math.round(f.from / DS)); i <= Math.min(d.n - 1, f.to / DS); i++) flat[i] = 1;
+    for (let i = 5; i < d.n - 5; i++) {
+      const v = sim.speed[i], r = radiusAt(d, i); if (v == null || flat[i] || !Number.isFinite(r)) continue;
+      t[i] = Math.sign(r) * Math.tan(rad(clamp(deg(Math.atan(v * v / (G * Math.abs(r)))) - 15, 0, maxBank)));
+    }
+    return smooth(t, 3);
+  }
+
+  function sections(p, d, step = 0.3, bank = 1.25, tilt = null) { // Böschung 1:1,25
     const every = Math.max(1, Math.round(step / DS)), du = 0.25, half = p.width / 2, reach = Math.ceil((half + 5) / du), list = [];
     let cut = 0, fill = 0;
     const idx = []; for (let i = 0; i < d.n; i += every) idx.push(i);
     for (const i of idx) {
       const a = Math.max(0, i - 2), b = Math.min(d.n - 1, i + 2), l = Math.hypot(d.x[b] - d.x[a], d.y[b] - d.y[a]) || 1;
-      const nx = -(d.y[b] - d.y[a]) / l, ny = (d.x[b] - d.x[a]) / l, z = d.z[i], pts = [];
+      const nx = -(d.y[b] - d.y[a]) / l, ny = (d.x[b] - d.x[a]) / l, z = d.z[i], q = tilt ? tilt[i] : 0, pts = [];
       for (let j = -reach; j <= reach; j++) {
         const u = j * du, x = d.x[i] + nx * u, y = d.y[i] + ny * u, g = heightAt(p.terrain, x, y), e = Math.max(0, Math.abs(u) - half);
-        const zz = e === 0 ? z : z > g ? Math.max(g, z - e / bank) : Math.min(g, z + e / bank);
+        const k = z - q * clamp(u, -half, half); // Drehpunkt ist die Mitte, links ist u > 0
+        const zz = e === 0 ? k : k > g ? Math.max(g, k - e / bank) : Math.min(g, k + e / bank);
         const area = (zz - g) * du * every * DS;
         area > 0 ? fill += area : cut -= area;
         pts.push({ u, x, y, z: zz, g });
@@ -309,6 +324,46 @@
       list.push({ s: i * DS, i, nx, ny, pts });
     }
     return { list, cut, fill, half };
+  }
+
+  // ---------- Wasser ----------
+  // Fließwege nach D8 mit Priority-Flood: Vom Rand her wird immer die niedrigste Zelle geöffnet, so entwässert auch jede Senke.
+  // acc = Einzugsgebiet je Zelle in m². Wasser von außerhalb des geladenen Geländes ist nicht enthalten.
+  function water(t) {
+    const m = Math.max(1, Math.ceil(Math.sqrt(t.nx * t.ny / 400000))), nx = Math.floor((t.nx - 1) / m) + 1, ny = Math.floor((t.ny - 1) / m) + 1, n = nx * ny, cell = t.cell * m;
+    const z = new Float64Array(n), to = new Int32Array(n).fill(-1), seen = new Uint8Array(n), order = new Int32Array(n), heap = [];
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) z[j * nx + i] = t.z[j * m * t.nx + i * m];
+    const push = k => { let i = heap.push(k) - 1; while (i) { const p = (i - 1) >> 1; if (z[heap[p]] <= z[k]) break; heap[i] = heap[p]; i = p; } heap[i] = k; };
+    const pop = () => { const top = heap[0], k = heap.pop(), l = heap.length; if (l) { let i = 0; for (;;) { let c = 2 * i + 1; if (c >= l) break; if (c + 1 < l && z[heap[c + 1]] < z[heap[c]]) c++; if (z[heap[c]] >= z[k]) break; heap[i] = heap[c]; i = c; } heap[i] = k; } return top; };
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) if (!i || !j || i === nx - 1 || j === ny - 1) { seen[j * nx + i] = 1; push(j * nx + i); }
+    const raw = z.slice();
+    let c = 0;
+    while (heap.length) {
+      const k = pop(), i = k % nx, j = (k - i) / nx; order[c++] = k;
+      for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const x = i + a, y = j + b, q = y * nx + x; if (x < 0 || y < 0 || x >= nx || y >= ny || seen[q]) continue; seen[q] = 1; to[q] = k; if (z[q] < z[k]) z[q] = z[k]; push(q); }
+    }
+    // Außerhalb von Senken zählt das steilste Gefälle, nicht der zuerst gefundene Nachbar
+    for (let k = 0; k < n; k++) { if (to[k] < 0 || z[k] !== raw[k]) continue; const i = k % nx, j = (k - i) / nx; let s = 0; for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const q = (j + b) * nx + i + a, g = (z[k] - z[q]) / Math.hypot(a, b); if (g > s) { s = g; to[k] = q; } } }
+    const acc = new Float32Array(n).fill(cell * cell);
+    for (let i = n - 1; i >= 0; i--) if (to[order[i]] >= 0) acc[to[order[i]]] += acc[order[i]];
+    return { nx, ny, cell, acc, to };
+  }
+  // Stellen, an denen ein Fließweg die Linie kreuzt, und Senken im geplanten Längsprofil
+  function wetSpots(d, w, min) {
+    const cross = [], sinks = []; let cur = null;
+    for (let i = 0; i < d.n; i += 3) {
+      const x = Math.round(d.x[i] / w.cell), y = Math.round(d.y[i] / w.cell), a = x >= 0 && y >= 0 && x < w.nx && y < w.ny ? w.acc[y * w.nx + x] : 0;
+      if (a < min) continue;
+      if (cur && i * DS - cur.last < 8) { cur.last = i * DS; if (a > cur.area) { cur.area = a; cur.s = i * DS; } } else cross.push(cur = { s: i * DS, area: a, last: i * DS });
+    }
+    for (let i = 1; i < d.n - 1; i++) {
+      if (d.z[i] >= d.z[i - 1] || d.z[i] > d.z[i + 1]) continue;
+      let a = d.z[i], b = a;
+      for (let k = i; k >= 0 && d.z[k] >= d.z[i]; k--) a = Math.max(a, d.z[k]);
+      for (let k = i; k < d.n && d.z[k] >= d.z[i]; k++) b = Math.max(b, d.z[k]);
+      const depth = Math.min(a, b) - d.z[i]; if (depth > 0.1) sinks.push({ s: i * DS, depth });
+    }
+    return { cross, sinks };
   }
 
   // Sucht die Sprungweite, bei der der Fahrer im oberen Drittel der Landung aufkommt.
@@ -342,6 +397,6 @@
     return best && { v0: Math.round(v0 * 10) / 10, crr: best.crr, rms: Math.sqrt(best.e) };
   }
 
-  root.Trail = { mergeGrids, calibrate, G, DS, TYPES, DEFAULTS, heightAt, parseTerrain, demoTerrain, alignment, shape, design, zAt, flight, verdict, speedWindow, simulate, radiusAt, corners, sections, fitGap, clamp };
+  root.Trail = { mergeGrids, calibrate, G, DS, TYPES, DEFAULTS, heightAt, parseTerrain, demoTerrain, alignment, shape, design, zAt, flight, verdict, speedWindow, simulate, radiusAt, corners, banking, water, wetSpots, sections, fitGap, clamp };
   if (typeof module !== 'undefined') module.exports = root.Trail;
 })(typeof window !== 'undefined' ? window : globalThis);

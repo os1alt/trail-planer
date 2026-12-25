@@ -19,7 +19,8 @@ Dann `http://localhost:8000` öffnen.
 3. **Linie korrigieren:** Punkte ziehen, einfügen, löschen.
 4. **Sprünge setzen:** Table, Double, Drop oder Roller mit gemessenen Maßen. „Weite ans Tempo anpassen“ sucht die passende Länge.
 5. **Abgleichen:** „Reibung an GPS-Tempo anpassen“ stellt den Rollwiderstand nach der gemessenen Fahrt ein.
-6. **Exportieren:** Projektdatei (JSON), Absteckliste (CSV), Achse und Ränder (DXF).
+6. **Exportieren:** Projektdatei (JSON), Absteckliste (CSV), Route mit Wegpunkten fürs Handy (GPX), Achse und Ränder (DXF), 3D-Modell (OBJ).
+7. **Prüfen:** Fahrersicht in 3D, Querschnitt an jeder Stelle, Wasserläufe und Senken.
 
 ## Online-Karten
 
@@ -34,11 +35,13 @@ Beim Laden erfahren diese Dienste, welche Gegend du ansiehst. Die GPX-Datei selb
 
 ## Was gerechnet wird
 
-- Fahrer als Punktmasse mit Rollwiderstand, Luftwiderstand und Höchsttempo. Treten, Bremsen an Einzelstellen, Abziehen und Pumpen fehlen.
+- Fahrer als Punktmasse mit Rollwiderstand, Luftwiderstand Tretleistung und Höchsttempo. Bremsen an Einzelstellen, Abziehen und Pumpen fehlen.
 - Flugbahn mit Luftwiderstand, geradeaus entlang der Linie.
 - Fallhöhe = äquivalente Fallhöhe: Höhe eines senkrechten Falls auf ebenen Boden mit gleicher Härte.
 - Höhen und Winkel der Bauwerke gelten relativ zur geglätteten Grundlinie, nicht zur Waagerechten.
-- Erdmassen aus Querprofilen mit ebener Fahrbahn und Böschung 1:1,25, ohne Auflockerung, Verdichtung oder Anlieger.
+- Erdmassen aus Querprofilen mit Anliegern und Böschung 1:1,25, ohne Auflockerung oder Verdichtung.
+- Anlieger: nötige Schräglage beim berechneten Tempo minus 15°, begrenzt durch die Vorgabe. Auf Sprüngen bleibt die Bahn eben.
+- Wasser: D8-Fließwege mit Priority-Flood auf dem heutigen Gelände, ab 500 m² Einzugsgebiet. Zuflüsse von außerhalb des geladenen Ausschnitts, Boden und Regenmenge fehlen.
 
 Die Ergebnisse sind eine Planungshilfe und ersetzen keine Prüfung vor Ort.
 
