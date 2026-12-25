@@ -306,7 +306,8 @@
     const c = $('chart'), g = fitCanvas(c), W = c.clientWidth, H = c.clientHeight, L = 46, R = W - 14, zT = 22, zB = H * 0.6, vT = H * 0.7, vB = H - 24;
     const ink = css('--ink'), soft = css('--soft'), line = css('--line'), soil = css('--soil'), tape = css('--tape');
     g.font = '13px system-ui'; g.fillStyle = soft;
-    if (!D) { chartX = null; g.fillText('Lade eine GPX-Fahrt oder zeichne eine Linie auf der Karte.', L, H / 2); return; }
+    g.textAlign = 'left';
+    if (!D) { chartX = null; g.fillText(W < 480 ? 'Lade eine GPX-Fahrt oder zeichne.' : 'Lade eine GPX-Fahrt oder zeichne eine Linie.', L, H / 2); return; }
     const X = s => L + (R - L) * s / D.length; chartX = x => T.clamp((x - L) / (R - L), 0, 1) * D.length;
     let lo = Infinity, hi = -Infinity; for (let i = 0; i < D.n; i++) { lo = Math.min(lo, D.z[i], D.ground[i]); hi = Math.max(hi, D.z[i], D.ground[i]); } S.jumps.forEach(j => j.path.forEach(q => { hi = Math.max(hi, q.z); }));
     const Z = z => zB - (z - lo) / (hi - lo || 1) * (zB - zT), st = Math.max(1, Math.floor(D.n / (R - L)));
