@@ -170,9 +170,9 @@
   // Höhen und Winkel gelten relativ zur geglätteten Grundlinie. s = Station der Absprungkante.
   const TYPES = { table: 'Table', double: 'Double', drop: 'Drop', roller: 'Roller' };
   const DEFAULTS = {
-    table: { h: 1.0, angle: 22, gap: 4, hl: 1.4, landing: 24 },
-    double: { h: 1.0, angle: 22, gap: 4, hl: 1.4, landing: 24 },
-    drop: { h: 0.9, angle: 0, gap: 2.5, hl: 0.8, landing: 20 },
+    table: { h: 1.0, angle: 22, gap: 4, hl: 1.0, landing: 24 },
+    double: { h: 1.0, angle: 22, gap: 4, hl: 1.0, landing: 24 },
+    drop: { h: 0.9, angle: 0, gap: 2.5, hl: 0.5, landing: 20 },
     roller: { h: 0.5, gap: 5 },
   };
 
@@ -257,7 +257,7 @@
 
   function verdict(ft, fl, maxEfh) {
     if (fl.out) return 'long';
-    if (fl.dist < ft.f.gap - 0.05) return 'short';
+    if (fl.dist < ft.f.gap) return 'short';
     if (fl.s > ft.to) return 'long';
     return fl.efh > maxEfh ? 'hard' : 'ok';
   }
@@ -419,20 +419,24 @@
     return { cross, sinks };
   }
 
-  // Sucht die Sprungweite, bei der der Fahrer im oberen Drittel der Landung aufkommt.
+  // Sucht die Sprungweite, bei der der Fahrer im oberen Drittel der Landung aufkommt, höchstens 1 m und ein Viertel der Flugweite hinter der Kante.
   function fitGap(p, idx) {
     const orig = p.features[idx];
-    let lo = 0.8, hi = 25;
     const err = L => {
       const f = { ...orig, gap: L }, q = { ...p, features: p.features.map((g, i) => i === idx ? f : g) };
       const d = design(q), ft = d && d.feats.find(e => e.idx === idx);
       if (!ft || !ft.fits) return -1;
       const j = simulate(d, p.rider, p.maxEfh).jumps.find(e => e.ft === ft);
-      return j ? j.dist - L - ft.sh.straight / 3 : -1;
+      return j ? j.dist - L - Math.min(1, ft.sh.straight / 3, j.dist / 4) : -1;
     };
-    if (err(lo) < 0) return null;
-    for (let n = 0; n < 14; n++) { const m = (lo + hi) / 2; err(m) >= 0 ? lo = m : hi = m; }
-    return Math.floor(lo * 10) / 10;
+    // Von weit nach kurz suchen: Bei sehr kurzer Lücke kann eine hohe Landekante im Weg stehen, Halbieren würde dort scheitern
+    const d0 = design(p), f0 = d0 && d0.feats.find(e => e.idx === idx), v = f0 && simulate(d0, p.rider, p.maxEfh).speed[f0.i0];
+    if (v == null) return null;
+    for (let L = Math.min(25, Math.ceil(v * v / G * 1.6 + 3)); L >= 0.8; L -= 0.5) if (err(L) >= 0) {
+      for (let k = 4; k > 0; k--) if (err(L + k / 10) >= 0) return Math.round((L + k / 10) * 10) / 10;
+      return Math.round(L * 10) / 10;
+    }
+    return null;
   }
 
   // Sucht den Rollwiderstand, bei dem das berechnete Tempo am besten zum gemessenen passt. measured: [{ i, v }]

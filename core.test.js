@@ -108,3 +108,11 @@ test('Rohrgröße und steile Abschnitte', () => {
   const p = proj({ grade: 0.2 }), s = T.steepParts(T.design(p), p.terrain); assert.equal(s.length, 1); near(s[0].grade, 0.2, 0.001);
   const q = proj({ grade: 0.05 }); assert.equal(T.steepParts(T.design(q), q.terrain).length, 0);
 });
+test('Startwerte neuer Sprünge ergeben auf typischem Gefälle einen sicheren Sprung mit Spielraum', () => {
+  for (const type of ['table', 'double', 'drop']) for (const v0 of [6, 8, 10]) {
+    const p = proj({ grade: 0.08, rider: { mass: 85, cda: 0.55, crr: 0.035, v0, vmax: v0 }, features: [{ type, s: 100, ...T.DEFAULTS[type], soft: 0.3 }] });
+    const g = T.fitGap(p, 0); assert.ok(g, `${type} ${v0}: keine Weite`); p.features[0].gap = g;
+    const { d, r } = run(p), w = T.speedWindow(d, d.feats[0], p.rider, 1);
+    assert.equal(r.jumps[0].status, 'ok', `${type} ${v0}`); assert.ok((w.hi - w.lo) * 3.6 >= 4, `${type} ${v0}: ${(w.hi - w.lo) * 3.6}`);
+  }
+});
