@@ -16,7 +16,7 @@ Dann `http://localhost:8000` öffnen.
 
 1. **GPX laden:** eine oder mehrere Fahrten. Anfang und Ende kürzen, Leitfahrt wählen, übernehmen. Fahrten in gleicher Richtung werden gemittelt, der Rückweg nicht. Das passende Gelände lädt der Planer dabei aus dem Internet.
    **Touren und Strava:** Ganze Touren (GPX, TCX, FIT) oder der Strava-Komplettexport (ZIP, nicht entpacken) erscheinen als pinke Linien. Aus dem Export merkt sich der Planer nur Fahrten im Umkreis von 25 km.
-   **Segmente:** „Segment anlegen“, dann auf der pinken Linie Start und Ziel anklicken. Alle Durchfahrten dazwischen werden gemittelt. Jedes Segment (höchstens 5 km) behält seine eigene Planung, die Projektdatei sichert alle Segmente mit.
+   **Segmente:** „Segment anlegen“, dann auf der pinken Linie Start und Ziel anklicken. Alle Durchfahrten dazwischen werden gemittelt. Jedes Segment (höchstens 5 km) behält seine eigene Planung, „Segmente sichern“ und „Segmente laden“ übertragen alle Segmente samt Planung in einer kleinen Datei auf ein anderes Gerät. Bei doppelten Segmenten gewinnt die zuletzt geänderte Fassung.
 2. **Oder Gegend laden:** Ort oder Koordinaten eingeben und die Linie selbst zeichnen, auf der Karte oder direkt im 3D-Gelände. Ausschnitte gehen bis 5 km Kantenlänge. Je größer, desto gröber: „Feines Gelände um den Trail laden“ holt danach die volle Genauigkeit rund um die Linie. Zum Suchen zeigt der Planer eine schnelle Vorschau. „Ausschnitt scharf laden“ holt die volle Schärfe für das, was gerade zu sehen ist. Wie groß der scharfe Bereich ist, legt „Scharfer Bereich“ fest, die ungefähre Datenmenge steht auf dem Knopf. Schiebt man die Ansicht über den Rand hinaus, lädt „Diesen Ausschnitt laden“ das Gelände dort nach. „Umkreis 20 km“ zeigt die ganze Gegend in 3D, ein Tipp auf eine Stelle lädt dort das feine Gelände. Mit dem Ort im Link (`…/trail-planer/#Musterstadt`) startet der Planer direkt in dieser Übersicht. Wer ein eigenes Geländemodell hat, lädt es als `.asc` oder `.xyz` in UTM-Koordinaten (mehrere Kacheln möglich, ohne Zonen-Prefix wird Zone 32 angenommen, bis eine GPX-Fahrt etwas anderes zeigt).
 3. **Linie korrigieren:** Punkte ziehen, einfügen, löschen.
 4. **Sprünge setzen:** Table, Double, Drop oder Roller mit gemessenen Maßen. „Weite ans Tempo anpassen“ sucht die passende Länge.
@@ -25,6 +25,10 @@ Dann `http://localhost:8000` öffnen.
 7. **Prüfen:** Fahrersicht in 3D, Querschnitt an jeder Stelle, Wasserläufe und Senken.
 
 „Knapp“ heißt: Der Sprung klappt nur in einem Bereich von weniger als 4 km/h. Höhere Landung, flacherer Absprung oder kürzere Weite schaffen mehr Spielraum.
+
+## Mehrere Geräte
+
+Unter „Auf allen Geräten nutzen“ verbindet sich der Planer mit einem **privaten** GitHub-Repo (z. B. `trail-daten`). Nötig ist ein fein abgestufter Zugriffsschlüssel nur für dieses Repo mit „Contents: Read and write“. Weitere Geräte koppelt ein QR-Code. Abgeglichen werden Trails und Segmente samt Planung sowie die Fahrten (höchstens 3 Millionen Punkte, neueste zuerst). Bei Änderungen am selben Trail gewinnt die spätere. Der Schlüssel liegt im Browser jedes gekoppelten Geräts. Geht eines verloren, den Schlüssel auf GitHub löschen.
 
 ## Online-Karten
 
@@ -70,8 +74,10 @@ Die Ergebnisse sind eine Planungshilfe und ersetzen keine Prüfung vor Ort.
 | `gpx.js` | GPX lesen, UTM-Umrechnung, Fahrten mitteln |
 | `maps.js` | Höhen und Kartenbilder aus dem Internet |
 | `rides.js` | Strava-Export, FIT und TCX lesen |
+| `sync.js` | Abgleich zwischen Geräten über GitHub |
+| `qrcode.js` | QR-Code-Bibliothek von Kazuhiko Arase, MIT-Lizenz |
 | `osm.js` | Wege aus OpenStreetMap für die Hybridansicht |
 | `view3d.js` | 3D-Ansicht (WebGL) |
 | `app.js` | Oberfläche, Import und Export |
 
-Tests: `node --test core.test.js gpx.test.js maps.test.js rides.test.js osm.test.js`
+Tests: `node --test core.test.js gpx.test.js maps.test.js rides.test.js osm.test.js sync.test.js`

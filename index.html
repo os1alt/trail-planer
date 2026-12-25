@@ -5,7 +5,7 @@
 <title>Trail-Planer</title>
 <meta name="claude:search" content="Ein Planungswerkzeug für Bike-Trails. GPX-Fahrten und Geländemodelle importieren, die Linie auf einer Reliefkarte ziehen, Tables, Doubles, Drops und Roller setzen. Zeigt Tempo, Flugbahn, Airtime, Fallhöhe, Kurven und Erdmassen in Karte, 3D und Längsprofil. Ähnlich wie Software für Trailbau und Sprungberechnung.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="style.css?v=20261226b">
+<link rel="stylesheet" href="style.css?v=20261226c">
 </head>
 <body>
 <header>
@@ -42,10 +42,24 @@
       <button id="fine" class="main" hidden>Feines Gelände um den Trail laden</button>
       <div id="calib" hidden><button id="calibrate">Reibung an GPS-Tempo anpassen</button></div>
     </details>
-    <details open><summary>Meine Segmente<span id="segCount"></span></summary>
+    <details open><summary>Meine Trails und Segmente<span id="segCount"></span></summary>
       <p id="segHelp">Lade deine Touren. Klicke danach auf der Karte auf Start und Ziel. Alle Durchfahrten dazwischen werden gemittelt.</p>
       <button id="segAdd">Segment anlegen</button>
       <div id="segs"></div>
+      <div class="row" style="margin-top:10px"><button id="segSave">Segmente sichern</button><label class="btn">Segmente laden<input id="fSeg" type="file"></label></div>
+    </details>
+    <details id="syncBox"><summary>Auf allen Geräten nutzen</summary>
+      <div id="syncOff">
+        <p>Einmal einrichten, dann hat jedes gekoppelte Gerät automatisch dieselben Trails, Segmente und Fahrten. Gespeichert wird in deinem eigenen privaten GitHub-Repo.</p>
+        <p><a href="https://github.com/new?name=trail-daten&amp;visibility=private&amp;description=Daten%20vom%20Trail-Planer" target="_blank" rel="noopener">1. Privates Repo „trail-daten“ anlegen</a></p>
+        <p><a href="https://github.com/settings/personal-access-tokens/new?name=Trail-Planer&amp;description=Abgleich%20Trail-Planer&amp;expires_in=366&amp;contents=write" target="_blank" rel="noopener">2. Schlüssel erstellen</a>: unter „Repository access“ nur „trail-daten“ wählen, bei „Permissions“ muss „Contents: Read and write“ stehen.</p>
+        <div class="fields"><label class="wide" for="syncRepo">Repo<input id="syncRepo" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="dein-name/trail-daten"></label><label class="wide" for="syncToken">3. Schlüssel einfügen<input id="syncToken" type="password" autocomplete="off" placeholder="github_pat_…"></label></div>
+        <div class="row" style="margin-top:10px"><button id="syncGo" class="main">Verbinden</button></div>
+      </div>
+      <div id="syncOn" hidden><div class="row"><button id="syncAdd" class="main">Weiteres Gerät koppeln</button><button id="syncNow">Jetzt abgleichen</button><button id="syncCut">Dieses Gerät trennen</button></div>
+        <div id="syncQr" hidden><p>Scanne den Code mit der Kamera von iPad oder Handy und öffne den Link. Der Code enthält deinen Schlüssel, zeig ihn niemandem.</p><canvas id="qr" aria-label="QR-Code zum Koppeln"></canvas><div class="row"><button id="syncCopy">Link kopieren</button></div></div>
+      </div>
+      <p id="syncState" role="status"></p>
     </details>
     <details open><summary>Sprünge, Roller und Anlieger</summary>
       <div class="row" id="adders"></div>
@@ -85,6 +99,6 @@
   <div class="row"><button id="segOpen" type="button" class="main">Speichern und öffnen</button><button id="segMore" type="button">Speichern und nächstes</button><button id="segNo" type="button">Verwerfen</button></div>
 </dialog>
 <article id="report"></article>
-<script src="core.js?v=20261226b"></script><script src="gpx.js?v=20261226b"></script><script src="rides.js?v=20261226b"></script><script src="osm.js?v=20261226b"></script><script src="maps.js?v=20261226b"></script><script src="view3d.js?v=20261226b"></script><script src="app.js?v=20261226b"></script>
+<script src="core.js?v=20261226c"></script><script src="gpx.js?v=20261226c"></script><script src="qrcode.js?v=20261226c"></script><script src="sync.js?v=20261226c"></script><script src="rides.js?v=20261226c"></script><script src="osm.js?v=20261226c"></script><script src="maps.js?v=20261226c"></script><script src="view3d.js?v=20261226c"></script><script src="app.js?v=20261226c"></script>
 </body>
 </html>

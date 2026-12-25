@@ -29,14 +29,15 @@
   function remember() { past.push(snap()); if (past.length > 100) past.shift(); future.length = 0; }
   function step(from, to) {
     if (stash) return closeOverview(); if (!from.length) return;
-    to.push(snap()); const t = P.terrain; restore(from.pop()); sel = -1; if (P.terrain !== t) terrainChanged(); update();
+    to.push(snap()); const t = P.terrain, sg = P.seg; restore(from.pop()); if (P.terrain === t && !P.seg && P.points.length && sg) P.seg = sg; // Rückgängig soll keinen zweiten Eintrag erzeugen
+    sel = -1; if (P.terrain !== t) terrainChanged(); update();
   }
 
   // Speicher im Browser: Gelände getrennt, weil es groß ist und sich selten ändert
   const db = new Promise(res => { try { const r = indexedDB.open('trail-planer', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch { res(null); } });
   let segTimer = 0, savedTerrain = null, saveTimer = 0, saveFailed = false;
   function save() {
-    if (stash) return; clearTimeout(segTimer); segTimer = setTimeout(() => { keepPlan(); segList(); }, 800); // Übersicht nicht über das Projekt speichern
+    if (stash) return; clearTimeout(segTimer); segTimer = setTimeout(() => { ownTrail(); keepPlan(); segList(); }, 800); // Übersicht nicht über das Projekt speichern
     clearTimeout(saveTimer);
     saveTimer = setTimeout(async () => {
       const d = await db, fail = () => { if (!saveFailed) { saveFailed = true; note('Automatisches Speichern klappt in diesem Browser nicht. Sichere bitte die Projektdatei.'); } };
@@ -701,7 +702,7 @@
   async function addTours(raw) {
     const known = new Set(rides.map(r => r.t0 + '/' + r.n)), neu = raw.map(Rides.pack).filter(r => !known.has(r.t0 + '/' + r.n));
     rides = [...rides, ...neu]; ridePaths = { of: null }; ridesOn = true; $('ridesBtn').setAttribute('aria-pressed', true); rideText();
-    const d = await db; if (d) try { d.transaction('kv', 'readwrite').objectStore('kv').put(rides, 'rides'); } catch { /* bleibt bis zum Neuladen */ }
+    const d = await db; if (d) try { d.transaction('kv', 'readwrite').objectStore('kv').put(rides, 'rides'); rideState({ dirty: true }); syncSoon(); } catch { /* bleibt bis zum Neuladen */ }
     const t = P.terrain;
     if (t.zone && !t.demo && raw.some(q => Rides.clip(Rides.pack(q), bounds(t)).length)) { texture(); paint(); }
     else { const p = raw[0].pts[raw[0].pts.length >> 1]; await openOverview({ lat: p.lat, lon: p.lon, name: 'deine Fahrten' }, false); }
@@ -713,19 +714,23 @@
     $('rideInfo').textContent = 'Export wird gelesen …'; let r;
     try { r = await Rides.fromZip(f, mid, 25000, (a, b, n) => { $('rideInfo').textContent = `${num(a, 0)} von ${num(b, 0)} Fahrten geprüft, ${num(n, 0)} in deiner Gegend`; }); } catch (e) { rideText(); throw e; }
     rides = r.rides.map(Rides.pack); ridePaths = { of: null }; ridesOn = rides.length > 0; $('ridesBtn').setAttribute('aria-pressed', ridesOn); rideText(); texture(); paint();
-    const d = await db; if (d) try { d.transaction('kv', 'readwrite').objectStore('kv').put(rides, 'rides'); } catch { note('Die Fahrten konnten nicht gespeichert werden. Nach dem Neuladen musst du den Export noch einmal wählen.'); }
+    const d = await db; if (d) try { d.transaction('kv', 'readwrite').objectStore('kv').put(rides, 'rides'); rideState({ dirty: true }); syncSoon(); } catch { note('Die Fahrten konnten nicht gespeichert werden. Nach dem Neuladen musst du den Export noch einmal wählen.'); }
     if (rides.length) setMode('seg');
     note(rides.length ? `${num(rides.length, 0)} Fahrten aus deiner Gegend gefunden. Zoome heran und klicke auf den Start deines Segments.${r.bad ? ` ${num(r.bad, 0)} Dateien waren nicht lesbar.` : ''}` : 'In deiner Gegend gibt es in diesem Export keine Fahrten.');
   }
-  function rideText() { $('rideBox').hidden = $('ridesBtn').hidden = $('segBtn').hidden = !rides.length; $('rideInfo').textContent = rides.length ? `${num(rides.length, 0)} Fahrten gespeichert, nur in diesem Browser.` : ''; }
+  function rideText() { $('rideBox').hidden = $('ridesBtn').hidden = $('segBtn').hidden = !rides.length; $('rideInfo').textContent = rides.length ? `${num(rides.length, 0)} Fahrten gespeichert${cfg ? '' : ', nur in diesem Browser'}.` : ''; }
   $('ridesBtn').onclick = () => { ridesOn = !ridesOn; $('ridesBtn').setAttribute('aria-pressed', ridesOn); texture(); paint(); };
 
   // ---------- Segmente: kurze Stücke aus langen Touren, jedes mit eigener Planung ----------
-  let segs = [], segA = null, segNew = null;
+  let segs = [], dead = {}, ridesFrom = 0, segA = null, segNew = null;
   const segPath = { of: null };
-  async function keepSegs() { segPath.of = null; const d = await db; if (d) try { d.transaction('kv', 'readwrite').objectStore('kv').put(segs, 'segments'); } catch { note('Die Segmente konnten nicht gespeichert werden.'); } }
+  async function keepSegs(remote) { segPath.of = null; if (!remote) syncSoon(); const d = await db; if (d) try { d.transaction('kv', 'readwrite').objectStore('kv').put({ segs, dead, ridesFrom }, 'segments'); } catch { note('Die Segmente konnten nicht gespeichert werden.'); } }
   // Aktuelle Planung im zugehörigen Segment ablegen
-  function keepPlan() { const g = !stash && segs.find(q => q.id === P.seg); if (!g) return; const t = P.terrain; g.plan = { ...JSON.parse(JSON.stringify({ ...P, terrain: null })), x0: t.x0 % 1e6, y0: t.y0, map: t.map && !t.map.url ? { key: t.map.key, chosen: t.map.chosen, sharp: t.map.sharp } : null }; g.name = P.name; if (D) g.len = D.length; keepSegs(); }
+  const planOf = () => { const t = P.terrain; return { ...JSON.parse(JSON.stringify({ ...P, terrain: null })), x0: t.x0 % 1e6, y0: t.y0, map: t.map && !t.map.url ? { key: t.map.key, chosen: t.map.chosen } : null }; };
+  let asOpened = ''; // Stand beim Öffnen: nur echte Änderungen zählen als neue Fassung
+  function keepPlan() { const g = !stash && segs.find(q => q.id === P.seg); if (!g) return; const plan = planOf(), now = Sync.canon(plan); if (now === asOpened) return; asOpened = now; g.plan = plan; g.saved = Date.now(); g.name = P.name; if (D) g.len = D.length; keepSegs(); }
+  // Auch ein gezeichneter Trail kommt in die Liste, damit er auf allen Geräten da ist
+  function ownTrail() { const t = P.terrain; if (stash || P.seg || t.demo || !t.zone || P.points.length < 2 || !D || (drag && drag.moved)) return; P.seg = Date.now().toString(36); segs.push({ id: P.seg, zone: t.zone, name: P.name, len: D.length, runs: 0, saved: Date.now(), time: 0, points: P.points.map(p => ({ x: p.x + t.x0 % 1e6, y: p.y + t.y0 })), measured: [] }); asOpened = ''; keepSegs(); }
   $('segBtn').onclick = $('segAdd').onclick = () => { if (!rides.length) return note('Lade zuerst deine Fahrten über „GPX oder Strava laden“.'); const on = mode !== 'seg'; if (on && !ridesOn) $('ridesBtn').click(); if (pov) $('pov').click(); setMode(on ? 'seg' : 'move'); scrollTo({ top: 0 }); };
   function segClick(w) {
     const t = P.terrain, e0 = t.x0 % 1e6, px = view === 'gl' ? glv.cam.dist * 0.9 / $('view').clientHeight : 1 / cam.k, hit = Rides.nearest(rides, Gpx.fromUtm(e0 + w[0], t.y0 + w[1], t.zone), Math.max(15, px * 22));
@@ -735,30 +740,100 @@
     if (!raw.length) return note('Von diesem Start aus führt keine deiner Fahrten in höchstens 5 km dorthin. Klicke auf ein anderes Ziel.');
     try {
       const zone = Gpx.zoneOf(segA.lon), o = Gpx.toUtm(segA.lat, segA.lon, zone), tr = raw.slice(0, 40).map(q => Gpx.localize(q, { zone, add: 0 }, o.x, o.y)).filter(q => q.len > 20), by = tr.map((q, i) => [q.len, i]).sort((a, b) => a[0] - b[0]), lead = by[by.length >> 1][1], m = Gpx.merge(tr, lead), up = p => ({ ...p, x: p.x + o.x, y: p.y + o.y }), times = tr.map(q => q.dur).filter(v => v > 0).sort((a, b) => a - b);
-      segNew = { id: Date.now().toString(36), zone, len: m.line.length * 2, runs: raw.length, time: times[times.length >> 1] || 0, points: m.points.map(up), measured: m.line.filter(p => Number.isFinite(p.v)).map(p => { const q = up(p); return { x: q.x, y: q.y, v: p.v }; }) };
+      segNew = { id: Date.now().toString(36), zone, len: m.line.length * 2, runs: raw.length, saved: Date.now(), time: times[times.length >> 1] || 0, points: m.points.map(up), measured: m.line.filter(p => Number.isFinite(p.v)).map(p => { const q = up(p); return { x: q.x, y: q.y, v: p.v }; }) };
       segA = null; $('segName').value = `Segment ${segs.length + 1}`; $('segInfo').textContent = `${num(segNew.len, 0)} m, gemittelt aus ${segNew.runs} ${segNew.runs === 1 ? 'Durchfahrt' : 'Durchfahrten'}${segNew.time ? `, typische Zeit ${num(segNew.time, 0)} s` : ''}.${turned ? ' Start und Ziel sind getauscht, weil du in der anderen Richtung fährst.' : ''}`; $('segDlg').showModal(); $('segName').select(); paint();
     } catch (e) { segA = null; note(e.message); paint(); }
   }
   const segStore = () => { segNew.name = $('segName').value.trim().slice(0, 60) || 'Segment'; segs.push(segNew); keepSegs(); const g = segNew; segNew = null; $('segDlg').close(); segList(); texture(); paint(); return g; };
   $('segOpen').onclick = () => openSeg(segStore()); $('segMore').onclick = () => { segStore(); note('Gespeichert. Klicke auf den Start des nächsten Segments.'); }; $('segNo').onclick = () => { segNew = null; $('segDlg').close(); };
+  function dropOpen() { delete P.seg; P.points = []; P.features = []; P.measured = []; sel = -1; cursor = null; update(); }
   function segList() {
     $('segCount').textContent = segs.length ? ` (${segs.length})` : ''; $('segHelp').hidden = segs.length > 0;
-    $('segs').replaceChildren(...segs.map(g => { const b = el('button', { onclick: () => openSeg(g) }, el('strong', { textContent: g.name }), el('small', { textContent: `${num(g.len, 0)} m, ${g.runs} ${g.runs === 1 ? 'Durchfahrt' : 'Durchfahrten'}${g.plan && g.plan.features.length ? `, ${g.plan.features.length} Bauwerke` : ''}` })); b.setAttribute('aria-pressed', !stash && P.seg === g.id);
-      const x = el('button', { className: 'x', textContent: 'Löschen', onclick: () => { if (x.dataset.sure) { segs = segs.filter(q => q !== g); if (P.seg === g.id) delete P.seg; keepSegs(); segList(); texture(); paint(); } else { x.dataset.sure = 1; x.textContent = 'Wirklich?'; setTimeout(() => { delete x.dataset.sure; x.textContent = 'Löschen'; }, 4000); } } }); return el('div', {}, b, x); }));
+    $('segs').replaceChildren(...segs.map(g => { const b = el('button', { onclick: () => openSeg(g) }, el('strong', { textContent: g.name }), el('small', { textContent: `${num(g.len, 0)} m, ${g.runs ? `${g.runs} ${g.runs === 1 ? 'Durchfahrt' : 'Durchfahrten'}` : 'eigene Linie'}${g.plan && g.plan.features.length ? `, ${g.plan.features.length} ${g.plan.features.length === 1 ? 'Bauwerk' : 'Bauwerke'}` : ''}` })); b.setAttribute('aria-pressed', !stash && P.seg === g.id);
+      const x = el('button', { className: 'x', textContent: 'Löschen', onclick: () => { if (x.dataset.sure) { segs = segs.filter(q => q !== g); dead[g.id] = Date.now(); keepSegs(); if (P.seg === g.id && !stash) dropOpen(); segList(); texture(); paint(); } else { x.dataset.sure = 1; x.textContent = 'Wirklich?'; setTimeout(() => { delete x.dataset.sure; x.textContent = 'Löschen'; }, 4000); } } }); return el('div', {}, b, x); }));
   }
   async function openSeg(g) {
-    keepPlan(); note(`${g.name} wird geöffnet …`); const q = g.plan && g.plan.points.length ? g.plan : null, pts = q ? q.points.map(p => ({ x: p.x + q.x0, y: p.y + q.y0 })) : g.points, xs = pts.map(p => p.x), ys = pts.map(p => p.y); if (!pts.length) return note('Dieses Segment hat keine Linie mehr.');
+    keepPlan(); note(`${g.name} wird geöffnet …`); const q = g.plan && g.plan.points.length ? JSON.parse(JSON.stringify(g.plan)) : null, pts = q ? q.points.map(p => ({ x: p.x + q.x0, y: p.y + q.y0 })) : g.points, xs = pts.map(p => p.x), ys = pts.map(p => p.y); if (!pts.length) return note('Dieses Segment hat keine Linie mehr.');
     const pad = a => Math.max(300, 600 - (Math.max(...a) - Math.min(...a)) / 2), X = pad(xs), Y = pad(ys);
     try {
       const t = await Maps.terrain(Maps.frame(Math.min(...xs) - X, Math.min(...ys) - Y, Math.max(...xs) + X, Math.max(...ys) + Y, g.zone)), mv = p => ({ ...p, x: p.x - t.x0, y: p.y - t.y0 }); t.map = q && q.map && Maps.BASE[q.map.key] ? { ...q.map } : firstMap(t);
       closeOverview(); keepPlan(); remember(); const old = P;
       if (q) { const { x0, y0, map, ...rest } = q, sh = p => ({ ...p, x: p.x + x0 - t.x0, y: p.y + y0 - t.y0 }); P = { ...rest, terrain: t, points: q.points.map(sh), measured: (q.measured || []).map(sh) }; }
       else { P = { ...old, rider: { ...old.rider }, terrain: t, name: g.name, seg: g.id, points: g.points.map(mv), features: [], measured: g.measured.map(mv) }; const v = P.measured.slice(0, 5); if (v.length) P.rider.v0 = Math.round(v.reduce((a, b) => a + b.v, 0) / v.length * 10) / 10; }
-      sel = -1; cursor = null; segPath.of = null; ridesOn = false; $('ridesBtn').setAttribute('aria-pressed', false); setMode('move'); setView('gl'); terrainChanged(); update(); segList(); note(`${g.name} ist geöffnet. Zieh die Punkte zurecht und setze deine Sprünge.`);
+      sel = -1; cursor = null; segPath.of = null; ridesOn = false; $('ridesBtn').setAttribute('aria-pressed', false); setMode('move'); setView('gl'); terrainChanged(); update(); asOpened = Sync.canon(planOf()); segList(); note(`${g.name} ist geöffnet. Zieh die Punkte zurecht und setze deine Sprünge.`);
     } catch (e) { note(e.message); }
   }
-  db.then(d => { if (!d) return; try { const q = d.transaction('kv').objectStore('kv').get('segments'); q.onsuccess = () => { if (Array.isArray(q.result)) { segs = q.result; segList(); texture(); paint(); } }; } catch { /* keine Segmente */ } });
-  $('rideDel').onclick = async () => { rides = []; ridesOn = false; ridePaths = { of: null }; rideText(); texture(); paint(); const d = await db; if (d) d.transaction('kv', 'readwrite').objectStore('kv').delete('rides'); note('Die gespeicherten Fahrten sind aus diesem Browser gelöscht.'); };
+  db.then(d => { if (!d) return; try { const q = d.transaction('kv').objectStore('kv').get('segments'); q.onsuccess = () => { const v = q.result; if (v) { segs = Array.isArray(v) ? v : v.segs; dead = v.dead || {}; ridesFrom = v.ridesFrom || 0; segList(); texture(); paint(); } startSync(); }; } catch { /* keine Segmente */ } });
+  // Segmente aus einer Datei übernehmen. Gibt es eines schon, gewinnt die zuletzt geänderte Fassung.
+  function takeSegs(list, gone = {}, remote = false) {
+    let again = null; for (const [id, t] of Object.entries(gone || {})) if (Number.isFinite(t) && !(dead[id] >= t)) dead[id] = t;
+    const fin = (...a) => a.every(Number.isFinite), pt = p => p && fin(p.x, p.y), types = Object.keys(T.TYPES); let n = 0; keepPlan();
+    for (const g of Array.isArray(list) ? list : []) {
+      if (!g || typeof g.id !== 'string' || !fin(g.zone, g.len) || !Array.isArray(g.points) || !g.points.every(pt)) continue; const q = g.plan;
+      const ok = q && fin(q.x0, q.y0, q.width, q.smoothing, q.maxEfh) && Array.isArray(q.points) && q.points.every(pt) && Array.isArray(q.features) && q.features.every(e => e && types.includes(e.type) && fin(e.s, ...Object.keys(T.DEFAULTS[e.type]).map(k => e[k]))) && q.rider && fin(q.rider.mass, q.rider.cda, q.rider.crr, q.rider.v0, q.rider.vmax);
+      const s = { ...g, name: String(g.name).slice(0, 60), runs: Number(g.runs) || 1, saved: Number(g.saved) || 0, measured: Array.isArray(g.measured) ? g.measured.filter(pt) : [], plan: ok ? { ...q, name: String(q.name).slice(0, 60) } : undefined }, i = segs.findIndex(e => e.id === g.id); if (dead[g.id] >= s.saved) continue;
+      if (i < 0) segs.push(s); else if (s.saved > (segs[i].saved || 0) || (remote && s.saved === (segs[i].saved || 0) && Sync.canon(s) !== Sync.canon(segs[i]))) { segs[i] = s; if (P.seg === g.id && !stash) again = s; } else continue; n++;
+    }
+    const off = segs.filter(q => dead[q.id] >= (q.saved || 0)); if (off.length) { segs = segs.filter(q => !off.includes(q)); if (!stash && off.some(q => q.id === P.seg)) dropOpen(); }
+    if (n || off.length) { keepSegs(remote); segList(); texture(); paint(); }
+    if (again) { asOpened = Sync.canon(planOf()); openSeg(again); } // Fassung vom anderen Gerät zeigen
+    return n;
+  }
+  // ---------- Abgleich zwischen Geräten ----------
+  const CFG = 'trail-planer-abgleich'; let cfg = null, syncTimer = 0, syncBusy = false, syncAgain = false, lastSync = 0, seen = {};
+  try { cfg = JSON.parse(localStorage.getItem(CFG)); } catch { cfg = null; }
+  const syncSoon = () => { if (!cfg) return; clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 4000); };
+  const say = (t, bad = false) => { $('syncState').textContent = t; $('syncState').className = bad ? 'bad' : ''; };
+  function syncView() { rideText(); $('syncOff').hidden = !!cfg; $('syncOn').hidden = !cfg; if (!cfg) { $('syncQr').hidden = true; say(''); } }
+  async function syncNow() {
+    if (!cfg || nonlocal) return; if (syncBusy) { syncAgain = true; return; } syncBusy = true; say('Wird abgeglichen …'); const c = Sync.client(cfg), enc = new TextEncoder(), dec = new TextDecoder();
+    try {
+      for (let round = 0; ; round++) try {
+        const files = await c.list(), sha = files.get('segmente.json'), rs = files.get('fahrten.gz');
+        if (sha && seen.seg !== sha) {
+          let there; try { there = JSON.parse(dec.decode(await c.read(sha))); } catch (e) { if (e.code) throw e; there = {}; }
+          if (there.fahrtenAb > ridesFrom) { ridesFrom = there.fahrtenAb; rides = []; rideState({ dirty: false }); await putRides(); }
+          takeSegs(there.segmente, there.geloescht, true); seen = { seg: sha, text: Sync.canon(there) };
+        }
+        const data = { format: 'trail-planer-segmente', segmente: [...segs].sort((a, b) => a.id < b.id ? -1 : 1), geloescht: dead, fahrtenAb: ridesFrom }, text = Sync.canon(data);
+        if (text !== seen.text && (sha || segs.length || rides.length)) seen = { seg: await c.write('segmente.json', enc.encode(text), sha), text };
+        if (rs && rideState().sha !== rs) {
+          const far = await Sync.unpackRides(await c.read(rs)); let dirty = far.from < ridesFrom;
+          if (!dirty) { const n = rides.length, keys = new Set(far.rides.map(Sync.rideKey)); rides = Sync.mergeRides(rides, far.rides); if (rides.length !== n) await putRides(); dirty = Sync.newest(rides).some(q => !keys.has(Sync.rideKey(q))); }
+          rideState({ sha: rs, dirty });
+        }
+        if (rideState().dirty && (rides.length || rs)) rideState({ sha: await c.write('fahrten.gz', await Sync.packRides(rides, ridesFrom), rs), dirty: false });
+        break;
+      } catch (e) { if ((e.code === 409 || e.code === 422) && round < 4) { await new Promise(r => setTimeout(r, 600 * (round + 1))); continue; } throw e; }
+      lastSync = Date.now(); say(`Abgeglichen um ${new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}: ${segs.length} Trails, ${rides.length} Fahrten.`);
+    } catch (e) { say(e.code === 'offline' ? 'Offline. Der Abgleich folgt, sobald wieder Internet da ist.' : `Abgleich nicht möglich: ${e.message}`, e.code !== 'offline'); }
+    finally { syncBusy = false; if (syncAgain) { syncAgain = false; syncSoon(); } }
+  }
+  // Stand der Fahrten-Datei merken, damit sie nicht bei jedem Start neu geladen wird
+  const rideState = v => { let q = {}; try { q = JSON.parse(localStorage.getItem(CFG + '-fahrten')) || {}; if (v) localStorage.setItem(CFG + '-fahrten', JSON.stringify(q = { ...q, ...v })); } catch { /* egal */ } return q; };
+  async function putRides() { ridePaths = { of: null }; rideText(); texture(); paint(); const d = await db; if (d) try { d.transaction('kv', 'readwrite').objectStore('kv').put(rides, 'rides'); } catch { /* nur bis zum Neuladen */ } }
+  async function connect(c) {
+    say('Verbindung wird geprüft …'); $('syncGo').disabled = true;
+    try { await Sync.client(c).check(); cfg = c; localStorage.setItem(CFG, JSON.stringify(c)); seen = {}; rideState({ sha: '', dirty: rides.length > 0 }); syncView(); await syncNow(); note('Dieses Gerät ist verbunden. Ab jetzt wird automatisch abgeglichen.'); } catch (e) { say(e.message, true); } finally { $('syncGo').disabled = false; }
+  }
+  $('syncGo').onclick = () => { const repo = $('syncRepo').value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\/$/, ''), token = $('syncToken').value.trim(); if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return say('Das Repo braucht die Form name/trail-daten.', true); if (!/^\w{20,255}$/.test(token)) return say('Füge den Schlüssel vollständig ein. Er beginnt mit github_pat_.', true); $('syncToken').value = ''; connect({ repo, token }); };
+  $('syncNow').onclick = () => { seen = {}; syncNow(); };
+  $('syncCut').onclick = () => { cfg = null; localStorage.removeItem(CFG); syncView(); note('Dieses Gerät ist getrennt. Deine Trails bleiben hier gespeichert.'); };
+  $('syncAdd').onclick = () => { const b = $('syncQr'); if (!b.hidden) { b.hidden = true; return; } const q = qrcode(0, 'M'); q.addData(Sync.link(location.origin + location.pathname, cfg)); q.make(); const n = q.getModuleCount(), k = 5, c = $('qr'), g = c.getContext('2d'); c.width = c.height = (n + 8) * k; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.fillStyle = '#000'; for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.isDark(y, x)) g.fillRect((x + 4) * k, (y + 4) * k, k, k); b.hidden = false; };
+  $('syncCopy').onclick = async () => { try { await navigator.clipboard.writeText(Sync.link(location.origin + location.pathname, cfg)); note('Link kopiert. Er enthält deinen Schlüssel, schick ihn nur dir selbst.'); } catch { note('Kopieren ist hier nicht möglich. Nutze den QR-Code.'); } };
+  function startSync() {
+    const m = /^([\w-]+)\.github\.io$/.exec(location.hostname); if (m) $('syncRepo').value = `${m[1]}/trail-daten`;
+    $('syncBox').hidden = nonlocal; syncView(); const c = Sync.fromLink(location.hash);
+    if (/^#koppeln=/.test(location.hash)) { history.replaceState(null, '', location.pathname); if (c && !nonlocal) { $('syncBox').open = true; return connect(c); } note('Der Kopplungslink ist unvollständig. Scanne den QR-Code noch einmal.'); }
+    if (cfg) syncNow();
+  }
+  document.addEventListener('visibilitychange', () => { if (!cfg) return; if (document.visibilityState === 'visible') { if (Date.now() - lastSync > 15000) syncNow(); } else { keepPlan(); clearTimeout(syncTimer); syncNow(); } });
+  addEventListener('online', () => cfg && syncNow());
+  setInterval(() => { if (cfg && document.visibilityState === 'visible' && Date.now() - lastSync > 60000) syncNow(); }, 20000);
+
+  $('segSave').onclick = () => { keepPlan(); if (!segs.length) return note('Es gibt noch keine Segmente.'); const d = new Date(), p = v => String(v).padStart(2, '0'); offer('.json', JSON.stringify({ format: 'trail-planer-segmente', segmente: segs }), 'application/json', `Trail-Segmente-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`); };
+  picked('fSeg', async ([f]) => { let q; try { q = JSON.parse(await f.text()); } catch { q = null; } if (!q || !Array.isArray(q.segmente)) throw new Error('In dieser Datei sind keine Segmente.'); const n = takeSegs(q.segmente); note(n ? `${n} ${n === 1 ? 'Segment' : 'Segmente'} übernommen. Tippe unter „Meine Segmente“ auf eines, um es zu öffnen.` : 'Alle Segmente aus der Datei sind hier schon auf dem neuesten Stand.'); });
+  $('rideDel').onclick = async () => { rides = []; ridesFrom = Date.now(); rideState({ dirty: true }); keepSegs(); ridesOn = false; ridePaths = { of: null }; rideText(); texture(); paint(); const d = await db; if (d) d.transaction('kv', 'readwrite').objectStore('kv').delete('rides'); note('Die gespeicherten Fahrten sind aus diesem Browser gelöscht.'); };
   db.then(d => { if (!d) return; try { const q = d.transaction('kv').objectStore('kv').get('rides'); q.onsuccess = () => { if (Array.isArray(q.result)) { rides = q.result; rideText(); } }; } catch { /* keine Fahrten */ } });
   function choose(raw) {
     if (!raw.length) throw new Error('In der Datei wurde keine Fahrt mit GPS-Punkten gefunden.');
@@ -827,12 +902,12 @@
     const z = new Float32Array(Uint8Array.from(atob(t.z), c => c.charCodeAt(0)).buffer); if (z.length !== t.nx * t.ny) bad();
     if (t.map && !(t.map.key in Maps.BASE && (t.map.url == null || /^data:image\/jpeg;base64,/.test(t.map.url)))) t.map = null;
     if (t.online && !/^https:\/\//.test(t.online.link)) t.online = null;
-    const num0 = p => p && fin(p.x, p.y), more = (Array.isArray(q.segmente) ? q.segmente : []).filter(g => g && typeof g.id === 'string' && fin(g.zone, g.len) && Array.isArray(g.points) && g.points.every(num0) && !segs.some(e => e.id === g.id)).map(g => ({ ...g, name: String(g.name).slice(0, 60), runs: Number(g.runs) || 1, measured: Array.isArray(g.measured) ? g.measured.filter(num0) : [], plan: g.plan && fin(g.plan.x0, g.plan.y0) && Array.isArray(g.plan.points) && g.plan.points.every(num0) && Array.isArray(g.plan.features) && g.plan.features.every(e => types.includes(e.type)) && g.plan.rider ? g.plan : undefined })); segs = [...segs, ...more]; keepSegs(); delete q.segmente;
-    remember(); delete q.format; P = { ...q, name: String(q.name).slice(0, 60), measured: Array.isArray(q.measured) ? q.measured : [], maxBank: fin(q.maxBank) ? q.maxBank : 35, ease: fin(q.ease) ? T.clamp(q.ease, 0, 12) : 0, rain: fin(q.rain) ? q.rain : 100, features: q.features.map(e => ({ ...e, soft: fin(e.soft) ? T.clamp(e.soft, 0, 0.8) : 0 })), terrain: { ...t, z } }; sel = -1; cursor = null; terrainChanged(); update(); segList(); note(`Projekt geöffnet.${more.length ? ` ${more.length} Segmente wurden übernommen.` : ''}`);
+const more = takeSegs(q.segmente); delete q.segmente;
+    remember(); delete q.format; if (!segs.some(g => g.id === q.seg)) delete q.seg; P = { ...q, name: String(q.name).slice(0, 60), measured: Array.isArray(q.measured) ? q.measured : [], maxBank: fin(q.maxBank) ? q.maxBank : 35, ease: fin(q.ease) ? T.clamp(q.ease, 0, 12) : 0, rain: fin(q.rain) ? q.rain : 100, features: q.features.map(e => ({ ...e, soft: fin(e.soft) ? T.clamp(e.soft, 0, 0.8) : 0 })), terrain: { ...t, z } }; sel = -1; cursor = null; terrainChanged(); update(); segList(); note(`Projekt geöffnet.${more ? ` ${more} Segmente wurden übernommen.` : ''}`);
   });
   const hosted = window.claude && window.claude.use ? window.claude.use('downloads').catch(() => null) : null;
-  async function offer(ext, data, type) {
-    const filename = (P.name.replace(/[^\p{L}\p{N}_-]+/gu, '-').replace(/^-+|-+$/g, '') || 'trail') + ext;
+  async function offer(ext, data, type, name) {
+    const filename = ((name || P.name).replace(/[^\p{L}\p{N}_-]+/gu, '-').replace(/^-+|-+$/g, '') || 'trail') + ext;
     if (hosted) { const d = await hosted; if (!d) return note('Herunterladen ist in dieser Ansicht nicht möglich.'); try { await d.save({ filename, data }); } catch { note('Die Datei wurde nicht gespeichert.'); } return; }
     const a = el('a', { href: URL.createObjectURL(new Blob([data], { type })), download: filename }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   }
@@ -912,8 +987,8 @@ ${t.zone && !t.demo ? `<CoordinateSystem desc="ETRS89 / UTM ${t.zone}N" epsgCode
   new MutationObserver(() => { paint(); if (P) panel(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   P = demo(); compute(true); terrainChanged(); setMode('move'); setView('gl'); panel();
   // Link mit Ort, z. B. …/#Musterstadt, öffnet direkt die Übersicht
-  async function fromLink() { let n = ''; try { n = decodeURIComponent(location.hash.slice(1)).trim(); } catch { /* kaputter Link */ } if (!n || nonlocal) return; $('q').value = n; try { openOverview((await Maps.find(n))[0]); } catch (e) { note(e.message); } }
+  async function fromLink() { if (/^#koppeln=/.test(location.hash)) return; let n = ''; try { n = decodeURIComponent(location.hash.slice(1)).trim(); } catch { /* kaputter Link */ } if (!n || nonlocal) return; $('q').value = n; try { openOverview((await Maps.find(n))[0]); } catch (e) { note(e.message); } }
   const h0 = home(); if (h0) $('around').textContent = `20 km um ${h0.name.split(',')[0]}`;
   addEventListener('hashchange', fromLink);
-  load().then(q => { if (q && !past.length && !stash) { P = q; terrainChanged(); update(); } fromLink(); });
+  load().then(q => { if (q && !past.length && !stash) { P = q; asOpened = Sync.canon(planOf()); terrainChanged(); update(); } fromLink(); });
 }
