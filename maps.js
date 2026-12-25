@@ -22,6 +22,10 @@
 
   // Handys bekommen kleinere Raster und Bilder, damit der Speicher reicht
   const phone = typeof navigator !== 'undefined' && /Android|iPhone|iPad|Mobile/.test(navigator.userAgent || '');
+  // Schärfestufen: f = Größe des scharfen Bereichs, tiles = Obergrenze an Bildkacheln je Bild (eine Kachel hat rund 16 kB)
+  const LEVELS = { klein: { f: 0.6, tiles: 250 }, normal: { f: 1, tiles: 600 }, gross: { f: 1.6, tiles: 1300 } };
+  let level = 'normal'; const setLevel = v => { if (LEVELS[v]) level = v; }, scale = () => LEVELS[level];
+  const budget = C => Math.round(LEVELS[level].tiles * (phone ? 0.4 : 1) * (C > 2048 || phone ? 1 : 0.35));
   const px = t => !phone && Math.max(t.nx, t.ny) * t.cell > 1000 ? 4096 : 2048;
 
 
@@ -63,7 +67,7 @@
 
   // Leeres Raster in UTM: Mittelpunkt/Größe -> { nx, ny, cell, x0, y0, zone }
   function frame(x0, y0, x1, y1, zone) {
-    const cell = Math.max(1, Math.ceil(Math.sqrt((x1 - x0) * (y1 - y0) / (phone ? 2.4e6 : 6e6)) * 2) / 2);
+    const cell = Math.max(1, Math.ceil(Math.sqrt((x1 - x0) * (y1 - y0) / (phone ? 2.4e6 : 9e6)) * 2) / 2);
     x0 = Math.floor(x0); y0 = Math.floor(y0);
     return { nx: Math.ceil((x1 - x0) / cell) + 1, ny: Math.ceil((y1 - y0) / cell) + 1, cell, x0, y0, zone };
   }
@@ -104,10 +108,12 @@
   }
 
   // Kartenbild passend zum Raster, Kantenlänge Zweierpotenz (für die 3D-Textur)
+  // So viele Kacheln würde basemap() laden
+  function count(t, key, C = px(t), zMax = 99) { const src = BASE[key], b = warp(t).box, most = src.tiles ? budget(C) : 30; if (src.wms || src.local) return 0; let z = Math.min(src.max, zMax); while (tilesIn(b, z).length > most) z--; return tilesIn(b, z).length; }
   async function basemap(t, key, C = px(t), zMax = 99, progress = null) {
     const src = BASE[key]; if (src.wms) return wms(t, src, C);
     const w = warp(t); let z = Math.min(src.max, zMax);
-    const most = src.tiles ? src.tiles * (C > 2048 ? 3 : 1) : 30;
+    const most = src.tiles ? budget(C) : 30;
     while (tilesIn(w.box, z).length > most) z--;
     const n = 2 ** z * 256, c = Object.assign(document.createElement('canvas'), { width: C, height: C }), g = c.getContext('2d');
     // Affine Abbildung Kachelpixel -> Bild aus drei Ecken (Nordwest, Nordost, Südwest)
@@ -150,6 +156,6 @@
     if (!r.length) throw new Error('Ort nicht gefunden.');
     return r.map(q => ({ lat: +q.lat, lon: +q.lon, name: String(q.display_name) }));
   }
-  root.Maps = { HEIGHTS, BASE, merc, warp, tilesIn, covers, wmsUrl, px, frame, fillHeights, terrain, basemap, find, phone, dates };
+  root.Maps = { HEIGHTS, BASE, merc, warp, tilesIn, covers, wmsUrl, px, frame, fillHeights, terrain, basemap, find, phone, dates, count, setLevel, scale };
   if (typeof module !== 'undefined') module.exports = root.Maps;
 })(typeof window !== 'undefined' ? window : globalThis);

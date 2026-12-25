@@ -101,3 +101,4 @@ main{height:auto;flex:1;min-height:0;grid-template-rows:minmax(0,1fr);grid-templ
 #names{position:absolute;inset:0;overflow:hidden;pointer-events:none}#names span{position:absolute;left:0;top:0;font-size:13px;line-height:1.2;color:#fff;white-space:nowrap;text-shadow:0 0 3px #000,0 0 3px #000,0 1px 4px #000}#names .ort{font-size:15px;font-weight:700}
 .mini{border:0;padding:0}.mini summary{font-size:14px;font-weight:400;padding:6px 0;color:var(--soft);text-decoration:underline}#rideInfo{margin:8px 0}#rideInfo:empty{display:none}
 .check[hidden]{display:none!important}
+#sharp{white-space:normal;max-width:calc(100% - 24px)}

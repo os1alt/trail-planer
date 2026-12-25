@@ -74,7 +74,7 @@
     if (!list.length) throw new Error('In dieser ZIP-Datei sind keine Fahrten. Erwartet wird der Komplettexport von Strava mit dem Ordner „activities“.');
     const names = idx ? titles(new TextDecoder().decode(await zipRead(file, idx))) : new Map(), out = [], ky = 111200, kx = ky * Math.cos(mid.lat * Math.PI / 180); let done = 0, bad = 0;
     const next = list[Symbol.iterator]();
-    await Promise.all([0, 1, 2, 3].map(async () => { for (let q = next.next(); !q.done; q = next.next()) {
+    await Promise.all([...Array(8)].map(async () => { for (let q = next.next(); !q.done; q = next.next()) {
       try {
         const e = q.value, key = e.name.slice(Math.max(0, e.name.lastIndexOf('activities/'))), info = names.get(key);
         for (const t of await parse(e.name, await zipRead(file, e))) if (t.pts.some(p => Math.hypot((p.lon - mid.lon) * kx, (p.lat - mid.lat) * ky) < radius)) out.push({ name: info && info.title ? info.title : t.name, sport: info ? info.sport : '', pts: t.pts });

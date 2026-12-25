@@ -188,8 +188,8 @@
   // Welches Nahbild würde die aktuelle Ansicht sichtbar schärfer machen? null = keins
   function detailPlan() {
     const t = P.terrain, key = shown; if (!key || !mapImg || !Maps.BASE[key].sat || t.overview) return null;
-    const dist = viewSize(), size = (dist < 260 ? 400 : dist < 520 ? 700 : 1000) / (Maps.phone ? 2 : 1), W = (t.nx - 1) * t.cell, H = (t.ny - 1) * t.cell;
-    if (W < size * 1.2 && H < size * 1.2 || dist > 1100 || Math.max(W, H) / Math.max(mapImg.width, Maps.px(t)) < size / (Maps.phone ? 2048 : 4096) * 1.6) return null;
+    const dist = viewSize(), size = (dist < 260 ? 600 : dist < 520 ? 1100 : dist < 1100 ? 1600 : 2200) * Maps.scale().f / (Maps.phone ? 2 : 1), W = (t.nx - 1) * t.cell, H = (t.ny - 1) * t.cell;
+    if (W < size * 1.2 && H < size * 1.2 || dist > 2800 || Math.max(W, H) / Math.max(mapImg.width, Maps.px(t)) < size / (Maps.phone ? 2048 : 4096) * 1.35) return null;
     const c = focus(), x = T.clamp(c[0] - size / 2, 0, Math.max(0, W - size)), y = T.clamp(c[1] - size / 2, 0, Math.max(0, H - size));
     if (detail && detail.of === t && detail.key === key && detail.size <= size && Math.hypot(detail.x + detail.size / 2 - x - size / 2, detail.y + detail.size / 2 - y - size / 2) < detail.size * 0.25) return null;
     return { t, key, x, y, size };
@@ -208,8 +208,13 @@
     const b = $('sharp'), t = P.terrain; b.disabled = sharpening; if (sharpening) return;
     const sat = shown && Maps.BASE[shown].sat, off = !nonlocal && t.online && !pov && beyond();
     b.hidden = nonlocal || !(t.overview || off || (mapReady && sat && t.map && ((!t.map.sharp && !t.map.url && !Maps.BASE[t.map.key].wms) || detailPlan())));
-    b.textContent = t.overview || off ? 'Diesen Ausschnitt laden' : 'Ausschnitt scharf laden';
+    // Ungefähre Datenmenge dazuschreiben
+    let n = 0; if (!b.hidden) { const far = Maps.phone || Maps.scale().f < 1 ? 60 : 380; if (t.overview || off) { const h = areaSize(), c = focus(), key = shown && Maps.BASE[shown].sat ? shown : 'esri', q = { nx: 2, ny: 2, cell: 2 * h, x0: t.x0 + c[0] - h, y0: t.y0 + c[1] - h, zone: t.zone }; n = Maps.count(q, key, Maps.px(q)) + Maps.count(q, key, 2048, 17) + far + (Maps.phone ? 150 : 100); } else { if (!t.map.sharp) n += Maps.count(t, t.map.key) + far; const p = detailPlan(); if (p) n += Maps.count({ nx: 2, ny: 2, cell: p.size, x0: t.x0 + p.x, y0: t.y0 + p.y, zone: t.zone }, p.key, Maps.phone ? 2048 : 4096); } }
+    b.textContent = `${t.overview || off ? 'Diesen Ausschnitt laden' : 'Ausschnitt scharf laden'}, ca. ${Math.max(1, Math.round(n * 0.02))} MB`;
   }
+  try { Maps.setLevel(localStorage.getItem('trail-planer-schaerfe') || 'normal'); } catch { /* egal */ }
+  $('level').value = Maps.scale().f < 1 ? 'klein' : Maps.scale().f > 1 ? 'gross' : 'normal';
+  $('level').onchange = e => { Maps.setLevel(e.target.value); try { localStorage.setItem('trail-planer-schaerfe', e.target.value); } catch { /* egal */ } if (P.terrain.map && !P.terrain.map.url) { P.terrain.map.sharp = false; detail = null; savedTerrain = null; save(); } texture(); paint(); };
   $('sharp').onclick = async () => {
     if (sharpening) return; const t = P.terrain; sharpening = true; $('sharp').disabled = true; $('sharp').textContent = 'Lädt …';
     try {
@@ -220,8 +225,9 @@
     } catch (e) { note(e.message || 'Das scharfe Bild konnte nicht geladen werden.'); } finally { sharpening = false; paint(); }
   };
   // Gelände für die sichtbare Stelle holen. Eine vorhandene Strecke bleibt erhalten, wenn beides zusammen höchstens 5 km misst.
+  function areaSize() { const f = Maps.scale().f / (Maps.phone ? 1.7 : 1); return Math.min(2000, T.clamp(viewSize() * 0.9 * f, 1100 * f, 1500 * f)); } // halbe Kantenlänge in Metern
   async function moveArea() {
-    const t = P.terrain, e0 = t.x0 % 1e6, c = focus(), h = T.clamp(viewSize() * 0.6, 400, Maps.phone ? 1000 : 1500); let b = [c[0] - h, c[1] - h, c[0] + h, c[1] + h];
+    const t = P.terrain, e0 = t.x0 % 1e6, c = focus(), h = areaSize(); let b = [c[0] - h, c[1] - h, c[0] + h, c[1] + h];
     if (!stash && P.points.length) { const xs = P.points.map(p => p.x), ys = P.points.map(p => p.y); b = [Math.min(b[0], ...xs.map(x => x - 100)), Math.min(b[1], ...ys.map(y => y - 100)), Math.max(b[2], ...xs.map(x => x + 100)), Math.max(b[3], ...ys.map(y => y + 100))]; if (b[2] - b[0] > 5000 || b[3] - b[1] > 5000) throw new Error('Diese Stelle ist zu weit von deiner Strecke entfernt. Leere zuerst die Linie oder sichere das Projekt.'); }
     const n = await Maps.terrain(Maps.frame(e0 + b[0], t.y0 + b[1], e0 + b[2], t.y0 + b[3], t.zone)); if (P.terrain !== t) return;
     const at = [e0 + c[0] - n.x0, t.y0 + c[1] - n.y0], fresh = !P.points.length || !!stash; closeOverview(); n.map = t.map && Maps.covers(t.map.key, n) && !t.map.url ? { key: t.map.key, chosen: t.map.chosen } : firstMap(n);
@@ -231,17 +237,17 @@
   // Umgebung bis zum Horizont, nur als Kulisse. Wird nicht gespeichert.
   let scenery = null, sceneryFor = null;
   async function loadScenery() {
-    const t = P.terrain, same = shown === 'luft21' || shown === 'winter', key = same ? shown : 'esri'; if (scenery && scenery.of === t && scenery.key === key) return;
+    const t = P.terrain, same = shown === 'luft21' || shown === 'winter', key = same ? shown : 'esri', fine = !!(t.map && t.map.sharp) && !Maps.phone && Maps.scale().f >= 1; if (scenery && scenery.of === t && scenery.key === key && (scenery.fine || !fine)) return;
     if (scenery && scenery.of !== t) { scenery = null; if (glv) glv.setBackdrop(null); }
     if (nonlocal || !t.zone || t.demo || t.overview || !t.online || !shown || !Maps.BASE[shown].sat) return;
     const e = t.x0 % 1e6 + (t.nx - 1) * t.cell / 2, n = t.y0 + (t.ny - 1) * t.cell / 2, R = 7000;
     try {
-      const f = { nx: 281, ny: 281, cell: 50, x0: Math.floor(e - R), y0: Math.floor(n - R), zone: t.zone }, b = scenery ? scenery.terrain : await Maps.terrain(f), r = await Maps.basemap(b, key, 2048, 14);
+      const c = fine ? 28 : 50, f = { nx: 14000 / c + 1, ny: 14000 / c + 1, cell: c, x0: Math.floor(e - R), y0: Math.floor(n - R), zone: t.zone }, b = scenery && !!scenery.fine === fine ? scenery.terrain : await Maps.terrain(f), r = await Maps.basemap(b, key, fine ? 4096 : 2048, fine ? 15 : 14);
       if (P.terrain !== t) return;
       if (!same) { // Der aktuelle Stand ist ein Flickenteppich: als ruhigen, einfarbigen Hintergrund zeigen
         const g = r.canvas.getContext('2d'), N = r.canvas.width; g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'color'; g.globalAlpha = 0.85; g.fillStyle = '#66755a'; g.fillRect(0, 0, N, N); g.globalCompositeOperation = 'source-over'; g.globalAlpha = 0.5; g.fillStyle = '#5f6e55'; g.fillRect(0, 0, N, N); g.globalAlpha = 1;
       }
-      scenery = { of: t, key, terrain: b, canvas: r.canvas }; tone(); paint();
+      scenery = { of: t, key, fine, terrain: b, canvas: r.canvas }; tone(); paint();
     } catch { /* dann ohne Kulisse */ }
   }
   let taken = { of: null, text: '' }; const mapBusy = () => /lädt/.test($('credit').textContent);
