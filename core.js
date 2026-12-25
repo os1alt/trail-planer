@@ -168,15 +168,18 @@
 
   // ---------- Bauformen ----------
   // Höhen und Winkel gelten relativ zur geglätteten Grundlinie. s = Station der Absprungkante.
-  const TYPES = { table: 'Table', double: 'Double', drop: 'Drop', roller: 'Roller' };
+  const TYPES = { table: 'Table', double: 'Double', drop: 'Drop', roller: 'Roller', berm: 'Anlieger' };
+  const isJump = f => f.type === 'table' || f.type === 'double' || f.type === 'drop';
   const DEFAULTS = {
     table: { h: 1.0, angle: 22, gap: 4, hl: 1.0, landing: 24 },
     double: { h: 1.0, angle: 22, gap: 4, hl: 1.0, landing: 24 },
     drop: { h: 0.9, angle: 0, gap: 2.5, hl: 0.5, landing: 20 },
     roller: { h: 0.5, gap: 5 },
+    berm: { h: 0.9, angle: 35, gap: 12 }, // h = Höhe der Außenwand, gap = Länge, s = Mitte
   };
 
   function shape(f) {
+    if (f.type === 'berm') return { from: -f.gap / 2, to: f.gap / 2, at: () => 0 };
     if (f.type === 'roller') return { from: -f.gap / 2, to: f.gap / 2, at: t => f.h / 2 * (1 + Math.cos(2 * Math.PI * t / f.gap)) };
     const m = Math.tan(rad(f.landing)), foot = f.hl * 0.25; // unteres Viertel der Landung läuft als Parabel aus
     const straight = (f.hl - foot) / m, runout = 2 * foot / m, end = f.gap + straight + runout;
@@ -223,7 +226,7 @@
     const ground = a.x.map((x, i) => heightAt(p.terrain, x, a.y[i]));
     const base = smooth(ground, p.smoothing), off = new Float64Array(a.n), length = (a.n - 1) * DS;
     const feats = p.features.map((f, idx) => {
-      const i0 = Math.round(f.s / DS), s = i0 * DS, own = f.soft > 0 && f.type !== 'roller' && i0 > 0 && i0 < a.n - 1 ? adapted(f, base, i0) : null, sh = own || shape(f);
+      const i0 = Math.round(f.s / DS), s = i0 * DS, own = f.soft > 0 && isJump(f) && i0 > 0 && i0 < a.n - 1 ? adapted(f, base, i0) : null, sh = own || shape(f);
       const from = s + sh.from, to = s + sh.to, fits = from >= 0 && to <= length;
       if (fits) for (let i = Math.ceil(from / DS); i <= to / DS; i++) { const o = sh.at((i - i0) * DS); if (Math.abs(o) > Math.abs(off[i])) off[i] = o; }
       return { idx, f, sh, i0, s, from, to, fits };
@@ -272,7 +275,7 @@
   function simulate(d, rider, maxEfh) {
     const k = 0.5 * RHO * rider.cda / rider.mass, V_MIN = 1.5;
     const speed = new Array(d.n).fill(null), path = [], jumps = [], lips = new Map();
-    d.feats.forEach(ft => { if (ft.fits && ft.f.type !== 'roller') lips.set(ft.i0, ft); });
+    d.feats.forEach(ft => { if (ft.fits && isJump(ft.f)) lips.set(ft.i0, ft); });
     let v = Math.max(V_MIN, rider.v0), t = 0, i = 0, stall = null;
     while (i < d.n - 1) {
       speed[i] = v; path.push({ t, s: i * DS, z: d.z[i], v });
@@ -336,16 +339,38 @@
     return smooth(t, 3);
   }
 
-  function sections(p, d, step = 0.3, bank = 1.25, tilt = null) { // Böschung 1:1,25
-    const every = Math.max(1, Math.round(step / DS)), du = 0.25, half = p.width / 2, reach = Math.ceil((half + 5) / du), list = [];
+  // Von Hand gesetzte Anlieger: Kurvenrichtung, nötige Schräglage und Tempo, bis zu dem die Wand trägt
+  function bermInfo(d, sim, ft) {
+    let r = Infinity, side = 1, v = 0, lean = 0;
+    for (let i = Math.max(5, Math.round(ft.from / DS)); i <= Math.min(d.n - 6, ft.to / DS); i++) {
+      const q = radiusAt(d, i); if (Math.abs(q) < r) { r = Math.abs(q); side = Math.sign(q); }
+      if (sim.speed[i] != null && Number.isFinite(q)) { const a = deg(Math.atan(sim.speed[i] ** 2 / (G * Math.abs(q)))); if (a > lean) { lean = a; v = sim.speed[i]; } }
+    }
+    return { r, side, v, lean, curve: r < 30, vMax: Math.sqrt(G * r * Math.tan(rad(Math.min(80, ft.f.angle + 15)))) };
+  }
+  // Vorschläge für Kurven ohne Anlieger, engste Schräglage zuerst
+  function bermIdeas(d, sim) {
+    return corners(d, sim, 20).filter(c => c.bank > 20).map(c => {
+      const gap = Math.round((c.to - c.from + 3) * 2) / 2, s = Math.round((c.from + c.to) / 2 * 10) / 10;
+      return { bank: c.bank, f: { type: 'berm', s, gap, angle: clamp(Math.ceil((c.bank - 15) / 5) * 5, 20, 55), h: Math.round(clamp(0.4 + c.bank / 70, 0.6, 1.5) * 10) / 10 } };
+    }).filter(q => q.f.s - q.f.gap / 2 >= 0 && q.f.s + q.f.gap / 2 <= d.length && !d.feats.some(e => e.f.type !== 'roller' && e.from < q.f.s + q.f.gap / 2 && q.f.s - q.f.gap / 2 < e.to)).sort((a, b) => b.bank - a.bank);
+  }
+
+  function sections(p, d, step = 0.3, bank = 1.25, tilt = null, sim = null) { // Böschung 1:1,25
+    const every = Math.max(1, Math.round(step / DS)), du = 0.25, half = p.width / 2, list = [];
+    const walls = sim ? d.feats.filter(f => f.fits && f.f.type === 'berm').map(f => ({ f, side: bermInfo(d, sim, f).side, m: Math.tan(rad(f.f.angle)) })) : [];
+    const extra = Math.max(0, ...walls.map(q => q.f.f.h / q.m + 0.3 + q.f.f.h * bank - half)), reach = Math.ceil((half + 5 + extra) / du);
     let cut = 0, fill = 0, dug = 0;
     const idx = []; for (let i = 0; i < d.n; i += every) idx.push(i);
     for (const i of idx) {
       const a = Math.max(0, i - 2), b = Math.min(d.n - 1, i + 2), l = Math.hypot(d.x[b] - d.x[a], d.y[b] - d.y[a]) || 1;
-      const nx = -(d.y[b] - d.y[a]) / l, ny = (d.x[b] - d.x[a]) / l, z = d.z[i], q = tilt ? tilt[i] : 0, pts = [];
+      const nx = -(d.y[b] - d.y[a]) / l, ny = (d.x[b] - d.x[a]) / l, z = d.z[i], wall = walls.find(e => i * DS >= e.f.from && i * DS <= e.f.to), q = tilt && !wall ? tilt[i] : 0, pts = [];
+      // An beiden Enden läuft die Wand auf 3 m (kurze Anlieger: ein Drittel) weich aus
+      const run = wall ? clamp(Math.min(i * DS - wall.f.from, wall.f.to - i * DS) / Math.min(3, wall.f.f.gap / 3), 0, 1) : 0, on = run * run * (3 - 2 * run), edge = wall ? half + (Math.max(half, wall.f.f.h / wall.m + 0.3) - half) * on : half;
       for (let j = -reach; j <= reach; j++) {
-        const u = j * du, x = d.x[i] + nx * u, y = d.y[i] + ny * u, g = heightAt(p.terrain, x, y), e = Math.max(0, Math.abs(u) - half);
-        const k = z - q * clamp(u, -half, half); // Drehpunkt ist die Mitte, links ist u > 0
+        const u = j * du, x = d.x[i] + nx * u, y = d.y[i] + ny * u, g = heightAt(p.terrain, x, y), o = wall ? -wall.side * u : 0, e = o > 0 ? Math.max(0, o - edge) : Math.max(0, Math.abs(u) - half);
+        // Anlieger: innen eben, ab der Mitte steigt die Wand nach außen bis zur Krone. Sonst Neigung um die Mitte, links ist u > 0
+        const k = o > 0 ? z + Math.min(o * wall.m, wall.f.f.h) * on : z - q * clamp(u, -half, half);
         const zz = e === 0 ? k : k > g ? Math.max(g, k - e / bank) : Math.min(g, k + e / bank);
         const area = (zz - g) * du * every * DS;
         area > 0 ? fill += area : cut -= area;
@@ -354,7 +379,7 @@
       }
       list.push({ s: i * DS, i, nx, ny, pts });
     }
-    return { list, cut, fill, half, dug };
+    return { list, cut, fill, half, extra, dug };
   }
 
   // ---------- Wasser ----------
@@ -454,6 +479,6 @@
     return best && { v0: Math.round(v0 * 10) / 10, crr: best.crr, rms: Math.sqrt(best.e) };
   }
 
-  root.Trail = { mergeGrids, calibrate, G, DS, TYPES, DEFAULTS, heightAt, parseTerrain, demoTerrain, alignment, shape, design, zAt, flight, verdict, speedWindow, simulate, radiusAt, corners, banking, water, erosion, steepParts, pipe, wetSpots, sections, fitGap, clamp };
+  root.Trail = { mergeGrids, calibrate, G, DS, TYPES, DEFAULTS, isJump, bermInfo, bermIdeas, heightAt, parseTerrain, demoTerrain, alignment, shape, design, zAt, flight, verdict, speedWindow, simulate, radiusAt, corners, banking, water, erosion, steepParts, pipe, wetSpots, sections, fitGap, clamp };
   if (typeof module !== 'undefined') module.exports = root.Trail;
 })(typeof window !== 'undefined' ? window : globalThis);

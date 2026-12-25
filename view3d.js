@@ -47,7 +47,7 @@ void main() {
     const P = gl.getAttribLocation(prog, 'p'), C = gl.getAttribLocation(prog, 'c'), M = gl.getUniformLocation(prog, 'm'), Q = gl.getUniformLocation(prog, 'q'), Z = gl.getUniformLocation(prog, 'z'), F = gl.getUniformLocation(prog, 'f'), R = gl.getUniformLocation(prog, 'r'), GA = gl.getUniformLocation(prog, 'g'), O = gl.getUniformLocation(prog, 'o');
     gl.uniform1i(gl.getUniformLocation(prog, 's2'), 1);
     const tex = gl.createTexture(), texBack = gl.createTexture(), texNear = gl.createTexture(), aniso = gl.getExtension('EXT_texture_filter_anisotropic'); let img = null, uv = [0, 0, 1, 1];
-    const EARTH = [0.56, 0.4, 0.28, 0], ground = () => img ? [1.05, 1.05, 1.05, 1] : [0.5, 0.56, 0.36, 0];
+    const EARTH = [0.56, 0.4, 0.28, 0], PHOTO = [1.05, 1.05, 1.05, 1], PLAIN = [0.5, 0.56, 0.36, 0], ground = () => img ? PHOTO : PLAIN;
     // c.a = Anteil der Kartentextur
     function setMap(c) { img = c; fillTex(tex, c); }
     let near = [0, 0, 0, 0], photo = 0, photoBack = 0, gain = [1, 1, 1];
@@ -68,22 +68,25 @@ void main() {
 
     const upload = (mode, pos, col, idx) => {
       const buf = (t, d) => { const b = gl.createBuffer(); gl.bindBuffer(t, b); gl.bufferData(t, d, gl.STATIC_DRAW); return b; };
-      return { mode, p: buf(gl.ARRAY_BUFFER, new Float32Array(pos)), c: buf(gl.ARRAY_BUFFER, new Float32Array(col)), i: idx && buf(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(idx)), n: idx ? idx.length : pos.length / 3 };
+      return { mode, p: buf(gl.ARRAY_BUFFER, pos instanceof Float32Array ? pos : new Float32Array(pos)), c: buf(gl.ARRAY_BUFFER, col instanceof Float32Array ? col : new Float32Array(col)), i: idx && buf(gl.ELEMENT_ARRAY_BUFFER, idx instanceof Uint32Array ? idx : new Uint32Array(idx)), n: idx ? idx.length : pos.length / 3 };
     };
     const free = m => { gl.deleteBuffer(m.p); gl.deleteBuffer(m.c); m.i && gl.deleteBuffer(m.i); };
 
     // Netz aus Zeilen/Spalten; h(i,j) liefert [x,y,z], tint(...) die Grundfarbe
     function grid(nu, nv, at, tint, skip) {
-      const pos = [], col = [], idx = [], V = [];
-      for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) V.push(at(i, j));
-      for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
-        const v = V[j * nu + i], a = V[j * nu + Math.max(0, i - 1)], b = V[j * nu + Math.min(nu - 1, i + 1)], c = V[Math.max(0, j - 1) * nu + i], d = V[Math.min(nv - 1, j + 1) * nu + i];
-        let n = norm(cross([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [d[0] - c[0], d[1] - c[1], d[2] - c[2]])); if (n[2] < 0) n = n.map(q => -q);
-        const t = tint(i, j, v), sun = Math.max(0, dot(n, SUN)), L = t[3] ? 0.62 + 0.5 * sun : 0.45 + 0.65 * sun; // Luftbilder haben schon eigene Schatten
-        pos.push(v[0] - origin[0], v[1] - origin[1], v[2] - origin[2]); col.push(t[0] * L, t[1] * L, t[2] * L, t[3] || 0);
-        if (i < nu - 1 && j < nv - 1 && !(skip && skip(i, j))) { const k = j * nu + i; idx.push(k, k + 1, k + nu, k + 1, k + nu + 1, k + nu); }
+      const N = nu * nv, X = new Float64Array(N), Y = new Float64Array(N), Z = new Float64Array(N), pos = new Float32Array(N * 3), col = new Float32Array(N * 4), idx = new Uint32Array((nu - 1) * (nv - 1) * 6);
+      for (let j = 0, k = 0; j < nv; j++) for (let i = 0; i < nu; i++, k++) { const v = at(i, j); X[k] = v[0]; Y[k] = v[1]; Z[k] = v[2]; }
+      let n = 0;
+      for (let j = 0, k = 0; j < nv; j++) for (let i = 0; i < nu; i++, k++) {
+        const a = i ? k - 1 : k, b = i < nu - 1 ? k + 1 : k, c = j ? k - nu : k, d = j < nv - 1 ? k + nu : k;
+        const ux = X[b] - X[a], uy = Y[b] - Y[a], uz = Z[b] - Z[a], vx = X[d] - X[c], vy = Y[d] - Y[c], vz = Z[d] - Z[c];
+        let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const l = (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1) * (nz < 0 ? -1 : 1);
+        const t = tint(i, j), sun = Math.max(0, (nx * SUN[0] + ny * SUN[1] + nz * SUN[2]) / l), L = t[3] ? 0.62 + 0.5 * sun : 0.45 + 0.65 * sun; // Luftbilder haben schon eigene Schatten
+        pos[k * 3] = X[k] - origin[0]; pos[k * 3 + 1] = Y[k] - origin[1]; pos[k * 3 + 2] = Z[k] - origin[2];
+        col[k * 4] = t[0] * L; col[k * 4 + 1] = t[1] * L; col[k * 4 + 2] = t[2] * L; col[k * 4 + 3] = t[3] || 0;
+        if (i < nu - 1 && j < nv - 1 && !(skip && skip(i, j))) { idx[n++] = k; idx[n++] = k + 1; idx[n++] = k + nu; idx[n++] = k + 1; idx[n++] = k + nu + 1; idx[n++] = k + nu; }
       }
-      return upload(gl.TRIANGLES, pos, col, idx);
+      return upload(gl.TRIANGLES, pos, col, idx.subarray(0, n));
     }
 
     function setScene(terrain, d, sec, jumps, speedColor, sim, keepCam) {
@@ -117,7 +120,7 @@ void main() {
         if (!outer || outer.key !== key || outer.terrain !== terrain) { outer && free(outer); outer = grid(mx + 1, my + 1, (i, j) => [X(i), Y(j), T.heightAt(terrain, X(i), Y(j))], ground, (i, j) => X(i) > x0 + 10 && X(i + 1) < x1 - 10 && Y(j) > y0 + 10 && Y(j + 1) < y1 - 10); Object.assign(outer, { key, terrain }); }
       } else if (outer) { free(outer); outer = null; }
       if (sec) {
-        const cols = sec.list[0].pts.map((p, i) => i).filter(i => Math.abs(sec.list[0].pts[i].u) <= sec.half + 2.5), n = cols.length;
+        const cols = sec.list[0].pts.map((p, i) => i).filter(i => Math.abs(sec.list[0].pts[i].u) <= sec.half + 2.5 + (sec.extra || 0)), n = cols.length;
         meshes.push(grid(n, sec.list.length, (i, j) => { const p = sec.list[j].pts[cols[i]]; return [p.x, p.y, p.z + 0.03]; }, (i, j) => {
           const p = sec.list[j].pts[cols[i]];
           if (Math.abs(p.u) > sec.half) return Math.abs(p.z - p.g) > 0.04 ? EARTH : ground();
@@ -139,7 +142,7 @@ void main() {
       const X = i => dx + i * c * n, Y = j => dy + j * c * n, deep = (x, y) => x > c && y > c && x < W - c && y < H - c, near2 = (x, y) => x > -c && y > -c && x < W + c && y < H + c;
       // Am Übergang unter dem tiefsten Punkt des feinen Geländes bleiben, damit nichts hineinragt
       const low = (x, y, z) => { for (let b = -1; b <= 1; b += 0.25) for (let a = -1; a <= 1; a += 0.25) { const p = x + a * c, q = y + b * c; if (p >= 0 && q >= 0 && p <= W && q <= H) z = Math.min(z, T.heightAt(terrain, p, q) - 1.5); } return z; };
-      scene2 = grid(t.nx, t.ny, (i, j) => { const x = X(i), y = Y(j); return [x, y, near2(x, y) ? low(x, y, t.z[j * t.nx + i]) : t.z[j * t.nx + i]]; }, () => [1.05, 1.05, 1.05, 1], (i, j) => deep(X(i), Y(j)) && deep(X(i + 1), Y(j + 1)));
+      scene2 = grid(t.nx, t.ny, (i, j) => { const x = X(i), y = Y(j); return [x, y, near2(x, y) ? low(x, y, t.z[j * t.nx + i]) : t.z[j * t.nx + i]]; }, () => PHOTO, (i, j) => deep(X(i), Y(j)) && deep(X(i + 1), Y(j + 1)));
       scene2.uv = [origin[0] - dx, origin[1] - dy, 1 / ((t.nx - 1) * c), 1 / ((t.ny - 1) * c)]; scene2.size = (t.nx - 1) * c; origin = keep;
       fillTex(texBack, b.canvas);
     }

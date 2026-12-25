@@ -116,3 +116,11 @@ test('Startwerte neuer Sprünge ergeben auf typischem Gefälle einen sicheren Sp
     assert.equal(r.jumps[0].status, 'ok', `${type} ${v0}`); assert.ok((w.hi - w.lo) * 3.6 >= 4, `${type} ${v0}: ${(w.hi - w.lo) * 3.6}`);
   }
 });
+test('Eigener Anlieger: Wand außen, innen eben, Tempo und Vorschlag passen', () => {
+  const pts = [{ x: 20, y: 5 }, { x: 40, y: 5 }]; for (let k = 1; k <= 8; k++) pts.push({ x: 45 + 7 * Math.sin(k * Math.PI / 8), y: 12 - 7 * Math.cos(k * Math.PI / 8) }); pts.push({ x: 25, y: 19 }); // Linkskurve
+  const p = proj({ points: pts }), { d, r } = run(p), q = T.bermIdeas(d, r); assert.ok(q.length >= 1); p.features = [q[0].f];
+  const a = run(p), ft = a.d.feats[0], b = T.bermInfo(a.d, a.r, ft); assert.ok(ft.fits && b.curve && b.side > 0); assert.ok(b.lean - 15 <= ft.f.angle && b.vMax >= b.v, `${b.lean} ${ft.f.angle}`);
+  const m = T.sections(p, a.d, 0.3, 1.25, T.banking(a.d, a.r, 35), a.r), row = m.list.find(e => Math.abs(e.s - ft.s) < 0.2).pts, at = u => row.reduce((x, y) => Math.abs(y.u - u) < Math.abs(x.u - u) ? y : x);
+  near(Math.max(...row.map(e => e.z)) - 100, ft.f.h, 0.02); near(at(0.75).z, 100, 0.01); near(at(-0.5).z, 100 + Math.min(ft.f.h, 0.5 * Math.tan(ft.f.angle * Math.PI / 180)), 0.02); near(row[0].z, 100, 0.01); near(row[row.length - 1].z, 100, 0.01);
+  assert.equal(T.bermIdeas(a.d, a.r).length, q.length - 1); assert.equal(a.r.jumps.length, 0);
+});

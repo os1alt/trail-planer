@@ -48,7 +48,8 @@ Beim Laden erfahren diese Dienste, welche Gegend du ansiehst. Die GPX-Datei selb
 - Fallhöhe = äquivalente Fallhöhe: Höhe eines senkrechten Falls auf ebenen Boden mit gleicher Härte.
 - Höhen und Winkel der Bauwerke gelten relativ zur geglätteten Grundlinie, nicht zur Waagerechten.
 - Erdmassen aus Querprofilen mit Anliegern und Böschung 1:1,25, ohne Auflockerung oder Verdichtung.
-- Anlieger: nötige Schräglage beim berechneten Tempo minus 15°, begrenzt durch die Vorgabe. Auf Sprüngen bleibt die Bahn eben.
+- Eigene Anlieger: innen eben, ab der Mitte steigt die Wand mit der eingestellten Neigung bis zur Krone. „Trägt bis“ rechnet mit Neigung plus 15° Reifenhalt. Die Fahrlinie bleibt rechnerisch in der Mitte.
+- Anlieger, automatisch: nötige Schräglage beim berechneten Tempo minus 15°, begrenzt durch die Vorgabe. Auf Sprüngen bleibt die Bahn eben.
 - Landung nach Flugbahn: Die Fläche folgt so der Flugrichtung, dass jede Weite in der Landezone mit derselben Fallhöhe aufkommt (Vorgabe 0,3 m, das gibt mehr Tempo-Spielraum als 0,1 m, ohne Luftwiderstand hergeleitet). Darunter folgt ein Auslauf mit etwa 5 m Radius.
 - Weiche Kurvenübergänge: gleitende Mittelung der Lage, keine echten Klothoiden.
 - Rohre: Fließzeitverfahren mit Abflussbeiwert 0,3, Wellrohr nach Manning mit 3 % Gefälle, mindestens DN 300.

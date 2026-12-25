@@ -5,6 +5,7 @@
   const num = (v, n = 1) => Number.isFinite(v) ? v.toLocaleString('de-DE', { minimumFractionDigits: n, maximumFractionDigits: n }) : '–';
   const kmh = v => num(v * 3.6, 0) + ' km/h';
   const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+  const touch = matchMedia('(pointer: coarse)').matches;
   const css = n => { const e = $('hint'), o = e.style.outlineColor; e.style.outlineColor = `var(${n})`; const c = getComputedStyle(e).outlineColor; e.style.outlineColor = o; return c; };
   const VERDICT = { ok: 'passt', short: 'zu kurz', long: 'zu weit', hard: 'harte Landung' };
 
@@ -19,8 +20,8 @@
     const p = { name: 'Beispiel-Trail', terrain: { ...T.demoTerrain(), demo: true }, smoothing: 8, width: 1.8, maxEfh: 1, maxBank: 35, ease: 4, rain: 100, rider: { power: 0, mass: 85, cda: 0.55, crr: 0.035, v0: 4, vmax: 10 }, measured: [], features: [],
       points: [[62, 212], [60, 190], [64, 165], [72, 142], [88, 126], [94, 112], [80, 100], [58, 92], [46, 78], [54, 62], [62, 40], [64, 12]].map(([x, y]) => ({ x, y })) };
     p.features = [{ type: 'roller', s: 22, ...T.DEFAULTS.roller }, { type: 'table', s: 48, ...T.DEFAULTS.table }, { type: 'drop', s: 134, ...T.DEFAULTS.drop }, { type: 'double', s: 192, ...T.DEFAULTS.double }];
-    p.features.forEach(f => { if (f.type !== 'roller') f.soft = 0.3; });
-    p.features.forEach((f, i) => { if (f.type !== 'roller') f.gap = T.fitGap(p, i) ?? f.gap; });
+    p.features.forEach(f => { if (T.isJump(f)) f.soft = 0.3; });
+    p.features.forEach((f, i) => { if (T.isJump(f)) f.gap = T.fitGap(p, i) ?? f.gap; });
     return p;
   }
   const snap = () => ({ terrain: P.terrain, json: JSON.stringify({ ...P, terrain: null }) });
@@ -71,8 +72,8 @@
     if (!full) return;
     slow = T.simulate(D, { ...r, v0: r.v0 * 0.9, crr: r.crr * 1.3 }, P.maxEfh);
     fast = T.simulate(D, { ...r, v0: r.v0 * 1.1, crr: r.crr * 0.7 }, P.maxEfh);
-    TILT = T.banking(D, S, P.maxBank ?? 35); SEC = T.sections(P, D, 0.3, 1.25, TILT);
-    windows = new Map(D.feats.filter(f => f.fits && f.f.type !== 'roller').map(f => [f.idx, T.speedWindow(D, f, r, P.maxEfh)]));
+    TILT = T.banking(D, S, P.maxBank ?? 35); SEC = T.sections(P, D, 0.3, 1.25, TILT, S);
+    windows = new Map(D.feats.filter(f => f.fits && T.isJump(f.f)).map(f => [f.idx, T.speedWindow(D, f, r, P.maxEfh)]));
     measured = (P.measured || []).map(q => ({ ...nearest(q.x, q.y), v: q.v })).filter(q => q.dist < 6 && Number.isFinite(q.v)).sort((a, b) => a.i - b.i);
   }
   function nearest(x, y) { let i = 0, m = Infinity; for (let k = 0; k < D.n; k += 2) { const d = (D.x[k] - x) ** 2 + (D.y[k] - y) ** 2; if (d < m) { m = d; i = k; } } return { i, dist: Math.sqrt(m) }; }
@@ -143,6 +144,7 @@
       let c;
       if (m.url) { const i = new Image(); i.src = m.url; await i.decode(); c = squared(i, t); }
       else {
+        if (src.sat && !src.wms) try { const q = await Maps.basemap(t, m.key, 1024, t.overview ? 11 : 16); if (job !== mapJob) return; show(q.canvas, m.key); wait(); } catch { /* gleich kommt das richtige Bild */ }
         const r = await Maps.basemap(t, m.key); if (job !== mapJob) return; c = r.canvas;
         if (r.failed) note('Einige Kartenkacheln fehlen. Wähle das Kartenbild erneut, um sie nachzuladen.'); else if (src.embed) { m.url = c.toDataURL('image/jpeg', 0.85); savedTerrain = null; save(); }
       }
@@ -181,6 +183,7 @@
     const t = P.terrain, key = shown; if (!key || !Maps.BASE[key].sat || t.overview || stash || (view === 'gl' ? !glv || glv.cam.dist > 1100 : cam.k < 0.7)) return;
     // Größe nach Entfernung: Das Nahbild deckt ab, was groß zu sehen ist
     const dist = pov ? 200 : view === 'gl' ? glv.cam.dist : $('view').clientWidth / cam.k / 1.3, size = (dist < 260 ? 400 : dist < 520 ? 700 : 1000) / (Maps.phone ? 2 : 1), W = (t.nx - 1) * t.cell, H = (t.ny - 1) * t.cell; if (W < size * 1.2 && H < size * 1.2) return;
+    if (mapBusy() || Math.max(W, H) / mapImg.width < size / (Maps.phone ? 2048 : 4096) * 1.6) return; // lohnt nur, wenn es sichtbar schärfer wird
     let c = view === 'gl' ? glv.center() : [cam.x, cam.y];
     if (pov && D) c = xyAt(cursor ?? 0);
     if (D) { const xs = P.points.map(p => p.x), ys = P.points.map(p => p.y), a = Math.min(...xs), b = Math.max(...xs), e = Math.min(...ys), f = Math.max(...ys); if (b - a < size * 0.8 && f - e < size * 0.8 && Math.hypot((a + b) / 2 - c[0], (e + f) / 2 - c[1]) < size * 0.5) c = [(a + b) / 2, (e + f) / 2]; }
@@ -201,7 +204,7 @@
     if (nonlocal || !t.zone || t.demo || t.overview || !t.online || !shown || !Maps.BASE[shown].sat) return;
     const e = t.x0 % 1e6 + (t.nx - 1) * t.cell / 2, n = t.y0 + (t.ny - 1) * t.cell / 2, R = 7000;
     try {
-      const f = { nx: 281, ny: 281, cell: 50, x0: Math.floor(e - R), y0: Math.floor(n - R), zone: t.zone }, b = scenery ? scenery.terrain : await Maps.terrain(f), r = await Maps.basemap(b, key);
+      const f = { nx: 281, ny: 281, cell: 50, x0: Math.floor(e - R), y0: Math.floor(n - R), zone: t.zone }, b = scenery ? scenery.terrain : await Maps.terrain(f), r = await Maps.basemap(b, key, 2048, 14);
       if (P.terrain !== t) return;
       if (!same) { // Der aktuelle Stand ist ein Flickenteppich: als ruhigen, einfarbigen Hintergrund zeigen
         const g = r.canvas.getContext('2d'), N = r.canvas.width; g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'color'; g.globalAlpha = 0.85; g.fillStyle = '#66755a'; g.fillRect(0, 0, N, N); g.globalCompositeOperation = 'source-over'; g.globalAlpha = 0.5; g.fillStyle = '#5f6e55'; g.fillRect(0, 0, N, N); g.globalAlpha = 1;
@@ -218,7 +221,7 @@
   const firstMap = t => ({ key: Maps.covers('luft21', t) ? 'luft21' : 'esri' });
   // Oberfläche für 3D: Kartenbild oder Relieffarbe mit Höhenlinien, auf Wunsch mit Wasserläufen
   function texture() {
-    glDirty = true; if (!glv) return;
+    if (!glv) { glDirty = true; return; } // Das Gelände selbst ändert sich durch ein neues Bild nicht
     const t = P.terrain, W = (t.nx - 1) * t.cell, H = (t.ny - 1) * t.cell, N = mapImg ? mapImg.width : 2048, c = el('canvas', { width: N, height: N }), g = c.getContext('2d'), k = N / Math.max(W, H);
     if (mapImg) g.drawImage(mapImg, 0, 0); else { g.fillStyle = '#8b9a62'; g.fillRect(0, 0, N, N); }
     const w = waterOn && flow(); if (w) g.drawImage(w.risk, 0, 0, N, N);
@@ -295,7 +298,7 @@
     if (view === 'map') drawMap(pos); else draw3d(pos);
     drawChart(pos); drawTags(); drawCross(pos); if (!pos) wantDetail();
     $('speed').hidden = !pos; if (pos) $('speed').textContent = kmh(pos.v);
-    $('hint').textContent = stash ? 'Tippe auf eine Stelle, um dort das feine Gelände zu laden. Ziehen dreht, zwei Finger zoomen und verschieben.' : pos ? `Station ${num(pos.s, 0)} m${pos.air ? ', in der Luft' : ''}` : view === 'gl' && pov ? 'Tippe ins Höhenprofil, um die Stelle zu wechseln' : view === 'gl' && mode === 'move' ? 'Ziehen dreht, zwei Finger oder rechte Maustaste verschiebt, Mausrad zoomt. Punkte lassen sich ziehen.'
+    $('hint').textContent = stash ? 'Tippe auf eine Stelle, um dort das feine Gelände zu laden. ' + (touch ? 'Ein Finger dreht, zwei Finger verschieben und zoomen.' : 'Linke Maustaste verschiebt, rechte dreht, Mausrad zoomt.') : pos ? `Station ${num(pos.s, 0)} m${pos.air ? ', in der Luft' : ''}` : view === 'gl' && pov ? 'Tippe ins Höhenprofil, um die Stelle zu wechseln' : view === 'gl' && mode === 'move' ? touch ? 'Ein Finger dreht, zwei Finger verschieben und zoomen. Punkte lassen sich ziehen.' : 'Linke Maustaste verschiebt, rechte dreht, Mausrad zoomt. Punkte lassen sich ziehen.'
       : { move: 'Punkte ziehen, Karte verschieben, mit Mausrad oder zwei Fingern zoomen', draw: P.points.length ? 'Tippe ins Gelände, um die Linie zu verlängern' : 'Tippe ins Gelände, um den Startpunkt oben zu setzen', add: 'Tippe auf die Linie, um einen Punkt einzufügen', del: 'Tippe auf einen Punkt, um ihn zu löschen' }[mode];
   }
   function drawMap(pos) {
@@ -431,8 +434,9 @@
   }
   function problems(f) {
     if (!f.fits) return 'Passt hier nicht ganz auf die Strecke';
+    if (f.f.type === 'berm' && !T.bermInfo(D, S, f).curve) return 'Hier ist keine Kurve';
     const o = D.feats.find(e => e !== f && e.fits && e.from < f.to && f.from < e.to); if (o) return `Überschneidet sich mit ${T.TYPES[o.f.type]} bei ${num(o.s, 0)} m`;
-    if (f.f.type !== 'roller') { const h = i => Math.atan2(D.y[Math.min(D.n - 1, i + 5)] - D.y[Math.max(0, i - 5)], D.x[Math.min(D.n - 1, i + 5)] - D.x[Math.max(0, i - 5)]); let d = Math.abs(h(Math.round(f.to / DS)) - h(f.i0)); d = Math.min(d, 2 * Math.PI - d); if (d > 0.17) return 'Liegt in einer Kurve, die Flugbahn ist aber gerade'; }
+    if (T.isJump(f.f)) { const h = i => Math.atan2(D.y[Math.min(D.n - 1, i + 5)] - D.y[Math.max(0, i - 5)], D.x[Math.min(D.n - 1, i + 5)] - D.x[Math.max(0, i - 5)]); let d = Math.abs(h(Math.round(f.to / DS)) - h(f.i0)); d = Math.min(d, 2 * Math.PI - d); if (d > 0.17) return 'Liegt in einer Kurve, die Flugbahn ist aber gerade'; }
     return '';
   }
   function select(i, focus) {
@@ -450,11 +454,12 @@
     const fact = (a, b) => [el('dt', { textContent: a }), el('dd', { textContent: b })];
     $('facts').replaceChildren(...(D ? [['Länge', num(D.length, 0) + ' m'], ['Gefälle', num((D.z[0] - D.z[D.n - 1]) / D.length * 100) + ' %'], ['Fahrzeit', num(S.time, 0) + ' s'], ['Auftrag', num(SEC.fill) + ' m³'], ['Abtrag', num(SEC.cut) + ' m³']] : []).map(a => el('div', {}, ...fact(...a))));
     $('feats').replaceChildren(...(D ? D.feats : []).map(f => {
-      const j = S.jumps.find(e => e.ft.idx === f.idx), pr = problems(f), w = windows.get(f.idx), tight = !pr && j && j.status === 'ok' && tightWindow(w), bad = pr || tight || (j && j.status !== 'ok'), b = el('button', { onclick: () => select(sel === f.idx ? -1 : f.idx, true) }, `${T.TYPES[f.f.type]} bei ${num(f.s, 0)} m`);
-      b.setAttribute('aria-pressed', f.idx === sel); b.append(el('span', { className: bad ? 'bad' : 'ok', textContent: pr ? 'prüfen' : tight ? 'knapp' : j ? VERDICT[j.status] : f.f.type === 'roller' ? '' : 'wird überflogen' }));
-      b.append(el('small', { textContent: (pr || (j ? `${kmh(j.v)}, ${num(j.air, 2)} s Airtime, ${num(j.dist)} m weit, Fallhöhe ${num(j.efh)} m` : `${num(f.f.h)} m hoch, ${num(f.f.gap)} m lang`)).replace(/(\d) (?=m\b|s\b|km)/g, '$1\u00a0') })); return b;
+      const j = S.jumps.find(e => e.ft.idx === f.idx), pr = problems(f), w = windows.get(f.idx), tight = !pr && j && j.status === 'ok' && tightWindow(w), bm = f.f.type === 'berm' && f.fits ? T.bermInfo(D, S, f) : null, bad = pr || tight || (bm && bm.lean - 15 > f.f.angle) || (j && j.status !== 'ok'), b = el('button', { onclick: () => select(sel === f.idx ? -1 : f.idx, true) }, `${T.TYPES[f.f.type]} bei ${num(f.s, 0)} m`);
+      b.setAttribute('aria-pressed', f.idx === sel); b.append(el('span', { className: bad ? 'bad' : 'ok', textContent: pr ? 'prüfen' : tight ? 'knapp' : j ? VERDICT[j.status] : bm ? (bm.lean - 15 <= f.f.angle ? 'passt' : 'zu flach') : f.f.type === 'roller' ? '' : 'wird überflogen' }));
+      b.append(el('small', { textContent: (pr || (j ? `${kmh(j.v)}, ${num(j.air, 2)} s Airtime, ${num(j.dist)} m weit, Fallhöhe ${num(j.efh)} m` : bm ? `${num(f.f.angle, 0)}° Neigung, ${num(f.f.h)} m hoch, ${num(f.f.gap)} m lang, trägt bis ${kmh(Math.min(bm.vMax, 22))}` : `${num(f.f.h)} m hoch, ${num(f.f.gap)} m lang`)).replace(/(\d) (?=m\b|s\b|km)/g, '$1\u00a0') })); return b;
     }));
-    $('allSoft').hidden = !P.features.some(f => f.type !== 'roller' && !(f.soft > 0));
+    $('allBerm').hidden = !D || !T.bermIdeas(D, S).length;
+    $('allSoft').hidden = !P.features.some(f => T.isJump(f) && !(f.soft > 0));
     if (S && S.stall != null) $('feats').prepend(el('p', { className: 'bad', textContent: `Ab ${num(S.stall, 0)} m reicht der Schwung nicht. Der Planer rechnet dort mit Schrittgeschwindigkeit weiter.` }));
     editor(); settings();
     const cs = S ? T.corners(D, S) : [], tiltOf = c => { let m = 0; for (let i = Math.round(c.from / DS); i <= c.to / DS; i++) m = Math.max(m, Math.abs(TILT[i] || 0)); return Math.atan(m) * 180 / Math.PI; };
@@ -464,25 +469,26 @@
     $('corners').replaceChildren(el('p', { textContent: cs.length ? 'Schräglage beim berechneten Tempo. Daraus formt der Planer Anlieger. 15° hält er dabei ohne Neigung für fahrbar.' : 'Keine Kurve unter 15 m Radius.' }),
       ...cs.map(c => el('div', {}, el('span', { textContent: `${num(c.from, 0)} bis ${num(c.to, 0)} m, ${c.side}, Radius ${num(c.r)} m` }), el('strong', { textContent: num(c.bank, 0) + '°' + (tiltOf(c) > 2 ? `, Anlieger ${num(tiltOf(c), 0)}°` : '') }))));
   }
-  $('allSoft').onclick = () => { remember(); P.features.forEach((f, i) => { if (f.type === 'roller') return; f.soft = 0.3; f.gap = T.fitGap(P, i) ?? f.gap; }); update(); note('Alle Landungen folgen jetzt der Flugbahn, die Weiten passen zum Tempo.'); };
+  $('allBerm').onclick = () => { const q = T.bermIdeas(D, S); remember(); P.features.push(...q.map(e => e.f)); update(); note(`${q.length} Anlieger gesetzt, Neigung passend zum Tempo.`); };
+  $('allSoft').onclick = () => { remember(); P.features.forEach((f, i) => { if (!T.isJump(f)) return; f.soft = 0.3; f.gap = T.fitGap(P, i) ?? f.gap; }); update(); note('Alle Landungen folgen jetzt der Flugbahn, die Weiten passen zum Tempo.'); };
   // Unter 4 km/h Spielraum entscheidet schon ein Windstoß oder ein nasser Boden
   const tightWindow = w => !w || (w.hi - w.lo) * 3.6 < 4;
   function editor() {
     const f = P.features[sel], box = $('editor'); box.replaceChildren(); if (!f || !D) return;
     const j = S.jumps.find(e => e.ft.idx === sel), w = windows.get(sel), cv = el('canvas'), dl = el('dl');
     const add = (a, b) => dl.append(el('div', {}, el('dt', { textContent: a }), el('dd', { textContent: b })));
-    if (f.type !== 'roller') { add('Passendes Tempo', w ? `${num(w.lo * 3.6, 0)}–${num(w.hi * 3.6, 0)} km/h` : 'keins'); if (j) { add('Absprung absolut', num(j.launch, 0) + '°'); const top = Math.max(...j.path.map(q => q.z)) - D.z[D.feats.find(e => e.idx === sel).i0]; add('Höchster Punkt', `${num(top)} m über Kante`); if (j.gforce) add('Druck im Absprung', num(j.gforce) + ' g'); } }
-    const keys = f.type === 'roller' ? { h: ['Höhe (m)', 0.1, 2, 0.1], gap: ['Länge (m)', 1, 15, 0.1] } : f.type === 'drop' ? { ...FIELDS, angle: ['Absprungwinkel (°)', 0, 30, 1] } : { ...FIELDS };
-    if (f.type !== 'roller') { delete keys[f.soft > 0 ? 'landing' : 'soft']; const sh = D.feats.find(e => e.idx === sel).sh; if (sh.steep) add('Landung', `bis ${num(sh.steep, 0)}° steil`); }
+    if (T.isJump(f)) { add('Passendes Tempo', w ? `${num(w.lo * 3.6, 0)}–${num(w.hi * 3.6, 0)} km/h` : 'keins'); if (j) { add('Absprung absolut', num(j.launch, 0) + '°'); const top = Math.max(...j.path.map(q => q.z)) - D.z[D.feats.find(e => e.idx === sel).i0]; add('Höchster Punkt', `${num(top)} m über Kante`); if (j.gforce) add('Druck im Absprung', num(j.gforce) + ' g'); } }
+    const keys = f.type === 'berm' ? { h: ['Höhe der Wand (m)', 0.3, 2, 0.1], angle: ['Neigung (°)', 20, 60, 1], gap: ['Länge (m)', 3, 60, 0.5] } : f.type === 'roller' ? { h: ['Höhe (m)', 0.1, 2, 0.1], gap: ['Länge (m)', 1, 15, 0.1] } : f.type === 'drop' ? { ...FIELDS, angle: ['Absprungwinkel (°)', 0, 30, 1] } : { ...FIELDS };
+    if (T.isJump(f)) { delete keys[f.soft > 0 ? 'landing' : 'soft']; const sh = D.feats.find(e => e.idx === sel).sh; if (sh.steep) add('Landung', `bis ${num(sh.steep, 0)}° steil`); }
     const pos = el('input', { id: 'fPos', type: 'range', min: 0, max: Math.floor(D.length), step: 0.5, value: f.s }), lab = el('label', { className: 'wide' }, `Position: ${num(f.s)} m`, pos); let started = false;
     pos.oninput = () => { if (!started) { remember(); started = true; } f.s = pos.valueAsNumber; lab.firstChild.data = `Position: ${num(f.s)} m`; update(false); drawJump(cv); }; pos.onchange = () => update();
     box.append(cv, dl, el('div', { className: 'fields' }, lab, ...Object.entries(keys).map(([k, d]) => field('f_' + k, d, f[k], v => { f[k] = v; }))));
-    if (f.type !== 'roller' && tightWindow(w)) box.append(el('p', { className: 'bad', textContent: `${w ? `Der Sprung klappt nur in einem Bereich von ${num((w.hi - w.lo) * 3.6)} km/h.` : 'Der Sprung klappt bei keinem Tempo.'} Mehr Spielraum bringen eine höhere Landung, ein flacherer Absprung oder eine kürzere Weite.` }));
+    if (T.isJump(f) && tightWindow(w)) box.append(el('p', { className: 'bad', textContent: `${w ? `Der Sprung klappt nur in einem Bereich von ${num((w.hi - w.lo) * 3.6)} km/h.` : 'Der Sprung klappt bei keinem Tempo.'} Mehr Spielraum bringen eine höhere Landung, ein flacherer Absprung oder eine kürzere Weite.` }));
     const row = el('div', { className: 'row' });
-    if (f.type !== 'roller') { const c = el('input', { id: 'fSoft', type: 'checkbox', checked: f.soft > 0, onchange: () => { remember(); f.soft = c.checked ? 0.3 : 0; update(); if (f.soft && !D.feats.find(e => e.idx === sel)?.sh.steep) note('Für diese Maße gibt es keine passende Landekurve. Der Planer nimmt weiter die gerade Landung.'); } }); box.append(el('label', { className: 'check' }, c, 'Landung an die Flugbahn anpassen')); }
-    if (f.type !== 'roller') row.append(el('button', { textContent: 'Weite ans Tempo anpassen', onclick: () => { const g = T.fitGap(P, sel); if (g == null) return note('Hier passt keine Weite. Der Fahrer ist zu langsam oder der Platz reicht nicht.'); remember(); f.gap = g; update(); } }));
+    if (T.isJump(f)) { const c = el('input', { id: 'fSoft', type: 'checkbox', checked: f.soft > 0, onchange: () => { remember(); f.soft = c.checked ? 0.3 : 0; update(); if (f.soft && !D.feats.find(e => e.idx === sel)?.sh.steep) note('Für diese Maße gibt es keine passende Landekurve. Der Planer nimmt weiter die gerade Landung.'); } }); box.append(el('label', { className: 'check' }, c, 'Landung an die Flugbahn anpassen')); }
+    if (T.isJump(f)) row.append(el('button', { textContent: 'Weite ans Tempo anpassen', onclick: () => { const g = T.fitGap(P, sel); if (g == null) return note('Hier passt keine Weite. Der Fahrer ist zu langsam oder der Platz reicht nicht.'); remember(); f.gap = g; update(); } }));
     row.append(el('button', { textContent: 'Entfernen', onclick: () => { remember(); P.features.splice(sel, 1); sel = -1; update(); } })); box.append(row);
-    drawJump(cv);
+    if (f.type === 'berm') { cv.remove(); const b = T.bermInfo(D, S, D.feats.find(e => e.idx === sel)); add('Radius', b.curve ? num(b.r) + ' m' : 'keine Kurve'); add('Tempo dort', kmh(b.v)); add('Trägt bis', b.curve ? kmh(Math.min(b.vMax, 22)) : '–'); add('Außenwand', b.side > 0 ? 'rechts' : 'links'); } else drawJump(cv);
   }
   // Die Linie wird minimal kürzer oder länger, Bauwerke behalten ihren Ort
   function editEase(v) { editLine(() => { P.ease = v; }, true); }
@@ -503,9 +509,13 @@
   $('name').onchange = e => { if (stash) return panel(); remember(); P.name = e.target.value.trim() || 'Mein Trail'; update(); };
   $('adders').append(...Object.entries(T.TYPES).map(([k, n]) => el('button', { textContent: n + ' +', onclick: () => {
     if (!D) return note('Zeichne zuerst eine Linie.');
-    remember(); const last = Math.max(0, ...D.feats.map(f => f.to)), f = { type: k, s: 0, ...T.DEFAULTS[k] }, sh = T.shape(f); if (k !== 'roller') f.soft = 0.3;
+    if (k === 'berm') { // in die Kurve an der markierten Stelle, sonst in die mit der größten Schräglage
+      const q = T.bermIdeas(D, S), b = cursor == null ? q[0] : [...q].sort((a, c) => Math.abs(a.f.s - cursor) - Math.abs(c.f.s - cursor))[0]; if (!b) return note('Es gibt keine Kurve mehr, die beim berechneten Tempo einen Anlieger braucht.');
+      remember(); P.features.push(b.f); sel = P.features.length - 1; update(); return select(sel, true);
+    }
+    remember(); const last = Math.max(0, ...D.feats.map(f => f.to)), f = { type: k, s: 0, ...T.DEFAULTS[k] }, sh = T.shape(f); if (T.isJump({ type: k })) f.soft = 0.3;
     f.s = Math.round(T.clamp(cursor ?? last + 5 - sh.from, -sh.from, Math.max(-sh.from, D.length - sh.to)) * 10) / 10;
-    P.features.push(f); if (k !== 'roller') f.gap = T.fitGap(P, P.features.length - 1) ?? f.gap; sel = P.features.length - 1; update(); select(sel, true);
+    P.features.push(f); if (T.isJump({ type: k })) f.gap = T.fitGap(P, P.features.length - 1) ?? f.gap; sel = P.features.length - 1; update(); select(sel, true);
   } })));
 
   const ptrs = new Map();
@@ -516,7 +526,7 @@
   const loc = e => { const r = $('view').getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   function zoomMap(f, x, y) { const [a, b] = toWorld(x, y); cam.k = T.clamp(cam.k * f, 0.05, 80); const [c, d] = toWorld(x, y); cam.x += a - c; cam.y += b - d; }
   for (const c of [$('map'), $('gl')]) {
-    c.onpointerdown = e => { c.setPointerCapture(e.pointerId); const q = loc(e); ptrs.set(e.pointerId, q); if (ptrs.size === 1) drag = { q, moved: false, point: mode === 'move' && !pov ? hit(...q, e.pointerType === 'touch' ? 26 : 18) : -1, right: e.button === 2 || e.shiftKey }; else if (drag && drag.point < 0) drag.moved = true; };
+    c.onpointerdown = e => { c.setPointerCapture(e.pointerId); const q = loc(e); ptrs.set(e.pointerId, q); if (ptrs.size === 1) drag = { q, moved: false, point: mode === 'move' && !pov && e.button === 0 ? hit(...q, e.pointerType === 'touch' ? 26 : 18) : -1, button: e.button, shove: e.pointerType === 'mouse' && e.button !== 2 && !e.shiftKey }; else if (drag && drag.point < 0) drag.moved = true; };
     c.onpointermove = e => {
       if (!ptrs.has(e.pointerId) || !drag) return; const q = loc(e), o = ptrs.get(e.pointerId), dx = q[0] - o[0], dy = q[1] - o[1];
       if (ptrs.size === 2 && drag.point < 0) {
@@ -528,13 +538,13 @@
       if (!drag.moved) { drag.moved = true; if (drag.point >= 0) remember(); }
       ptrs.set(e.pointerId, q);
       if (drag.point >= 0) { const w = ground(...q); if (w) editLine(() => { P.points[drag.point] = inside(...w); }, false); }
-      else if (view === 'gl') { if (drag.right) glv.pan(dx, dy); else { glv.cam.yaw -= dx * 0.007; glv.cam.pitch = T.clamp(glv.cam.pitch + dy * 0.006, 0.05, 1.55); } paint(); }
+      else if (view === 'gl') { if (drag.shove) glv.pan(dx, dy); else { glv.cam.yaw -= dx * 0.007; glv.cam.pitch = T.clamp(glv.cam.pitch + dy * 0.006, 0.05, 1.55); } paint(); }
       else { cam.x -= dx / cam.k; cam.y += dy / cam.k; paint(); }
     };
     c.onpointerup = c.onpointercancel = e => {
       const d = drag; ptrs.delete(e.pointerId); if (ptrs.size || !d) return; drag = null;
       if (d.point >= 0 && d.moved) return update();
-      if (d.moved || pov || e.type === 'pointercancel') return;
+      if (d.moved || pov || d.button || e.type === 'pointercancel') return;
       const w = ground(...d.q); if (!w) return;
       if (stash) { const t = P.terrain, g = Gpx.fromUtm(t.x0 % 1e6 + w[0], t.y0 + w[1], t.zone); return loadArea({ ...g, name: '' }); }
       const h = hit(...d.q); const [x, y] = w, px = D ? (() => { const n = nearest(x, y), a = place(D.x[n.i], D.y[n.i]); return Math.hypot(a[0] - d.q[0], a[1] - d.q[1]); })() : 0;
@@ -655,7 +665,7 @@
   $('xJson').onclick = () => { closeOverview(); const b = new Uint8Array(P.terrain.z.buffer, P.terrain.z.byteOffset, P.terrain.z.byteLength); let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); offer('.json', JSON.stringify({ format: 'trail-planer', ...P, terrain: { ...P.terrain, z: btoa(s) } }), 'application/json'); };
   $('xCsv').onclick = () => {
     if (!D) return note('Es gibt noch keine Linie.'); const t = P.terrain, n = (v, k) => v == null ? '' : v.toFixed(k).replace(/^-(0\.0+)$/, '$1').replace('.', ','), rows = ['Station (m);Rechtswert;Hochwert;Gelände (m);Soll (m);Auftrag + / Abtrag - (m);Tempo (km/h);Bemerkung'];
-    const lips = new Map(D.feats.filter(f => f.fits).map(f => [f.i0, `${T.TYPES[f.f.type]} ${f.f.type === 'roller' ? 'Mitte' : 'Absprungkante'}`])); D.feats.forEach(f => { if (f.fits && f.f.type !== 'roller') lips.set(Math.round((f.s + f.f.gap) / DS), `${T.TYPES[f.f.type]} Landekante`); });
+    const lips = new Map(D.feats.filter(f => f.fits).map(f => [f.i0, `${T.TYPES[f.f.type]} ${T.isJump(f.f) ? 'Absprungkante' : 'Mitte'}`])); D.feats.forEach(f => { if (f.fits && T.isJump(f.f)) lips.set(Math.round((f.s + f.f.gap) / DS), `${T.TYPES[f.f.type]} Landekante`); });
     for (let i = 0; i < D.n; i++) if (i % 10 === 0 || lips.has(i) || i === D.n - 1) rows.push([n(i * DS, 1), n(t.x0 + D.x[i], 2), n(t.y0 + D.y[i], 2), n(D.ground[i], 2), n(D.z[i], 2), n(D.z[i] - D.ground[i], 2), S.speed[i] == null ? '' : n(S.speed[i] * 3.6, 0), lips.get(i) || ''].join(';'));
     offer('.csv', '\ufeff' + rows.join('\r\n'), 'text/csv');
   };
@@ -667,7 +677,7 @@
   $('xGpx').onclick = () => {
     const t = P.terrain; if (!D) return note('Es gibt noch keine Linie.'); if (!t.zone || t.demo) return note('Das Beispielgelände liegt an keinem echten Ort. Lade zuerst deine Gegend.');
     const esc = v => v.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]), at = i => { const p = Gpx.fromUtm(t.x0 % 1e6 + D.x[i], t.y0 + D.y[i], t.zone); return `lat="${p.lat.toFixed(7)}" lon="${p.lon.toFixed(7)}"><ele>${D.z[i].toFixed(2)}</ele>`; };
-    const wp = [['Start', 0], ...D.feats.filter(f => f.fits).flatMap(f => f.f.type === 'roller' ? [['Roller Mitte', f.i0]] : [[T.TYPES[f.f.type] + ' Absprung', f.i0], [T.TYPES[f.f.type] + ' Landung', Math.min(D.n - 1, Math.round((f.s + f.f.gap) / DS))]]), ['Ziel', D.n - 1]];
+    const wp = [['Start', 0], ...D.feats.filter(f => f.fits).flatMap(f => !T.isJump(f.f) ? [[T.TYPES[f.f.type] + ' Mitte', f.i0]] : [[T.TYPES[f.f.type] + ' Absprung', f.i0], [T.TYPES[f.f.type] + ' Landung', Math.min(D.n - 1, Math.round((f.s + f.f.gap) / DS))]]), ['Ziel', D.n - 1]];
     const pts = []; for (let i = 0; i < D.n; i += 10) pts.push(`<trkpt ${at(i)}</trkpt>`); pts.push(`<trkpt ${at(D.n - 1)}</trkpt>`);
     offer('.gpx', `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Trail-Planer" xmlns="http://www.topografix.com/GPX/1/1">\n${wp.map(([n, i]) => `<wpt ${at(i)}<name>${n} ${(i * DS).toFixed(0)} m</name></wpt>`).join('\n')}\n<trk><name>${esc(P.name)}</name><trkseg>\n${pts.join('\n')}\n</trkseg></trk></gpx>\n`, 'application/gpx+xml');
   };

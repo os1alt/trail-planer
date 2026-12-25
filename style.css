@@ -66,7 +66,7 @@ h2{margin:0 0 12px;font-size:24px}
 #tracks span{overflow-wrap:anywhere}#tracks input{width:20px;height:20px;accent-color:var(--tape);flex:none}
 @media(max-width:900px){main{display:block;height:auto}aside{border:0}#view{height:52vh;flex:none}#play{margin-left:0}header button{padding:8px 10px;font-size:14px}#facts{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:480px){h1{font-size:18px}header{gap:6px;padding:8px}header button{padding:8px;font-size:13px}.tools{padding:8px}.tools button{padding:8px 9px;font-size:14px}}
-#allSoft{margin-top:10px;width:100%}#editor .check{margin-top:10px;font-size:15px}
+#allSoft,#allBerm{margin-top:10px;width:100%}#editor .check{margin-top:10px;font-size:15px}
 #report{display:none}.shot{position:absolute;left:-9999px;width:700px;height:170px}
 @media print{
 @page{margin:14mm}
