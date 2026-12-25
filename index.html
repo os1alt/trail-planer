@@ -5,7 +5,7 @@
 <title>Trail-Planer</title>
 <meta name="claude:search" content="Ein Planungswerkzeug für Bike-Trails. GPX-Fahrten und Geländemodelle importieren, die Linie auf einer Reliefkarte ziehen, Tables, Doubles, Drops und Roller setzen. Zeigt Tempo, Flugbahn, Airtime, Fallhöhe, Kurven und Erdmassen in Karte, 3D und Längsprofil. Ähnlich wie Software für Trailbau und Sprungberechnung.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="style.css?v=20261225i">
+<link rel="stylesheet" href="style.css?v=20261226a">
 </head>
 <body>
 <header>
@@ -30,7 +30,7 @@
     <details open><summary>Fahrten und Gelände</summary>
       <div class="row"><label class="btn main">GPX oder Strava laden<input id="fGpx" type="file" multiple></label><label class="btn">Eigenes Gelände laden<input id="fTerrain" type="file" multiple></label></div>
       <p id="rideInfo"></p>
-      <div id="rideBox" class="row" hidden><button id="rideHere">Meine Fahrten hier übernehmen</button><button id="rideDel">Strava-Daten löschen</button></div>
+      <div id="rideBox" class="row" hidden><button id="rideHere">Meine Fahrten hier übernehmen</button><button id="rideDel">Gespeicherte Fahrten löschen</button></div>
       <details class="mini"><summary>So kommst du an deine Strava-Fahrten</summary><p>Auf strava.com im Browser: Einstellungen, Mein Konto, „Konto herunterladen oder löschen“, dann nur das Archiv anfordern und nichts löschen. Strava schickt dir einen Link per E-Mail. Die ZIP-Datei hier über „GPX oder Strava laden“ auswählen, ohne sie zu entpacken. Sie wird nur in deinem Browser gelesen und nirgends hochgeladen.</p></details>
       <div id="place"><label for="q">Oder Gegend laden: Ort oder Koordinaten</label><div class="row"><input id="q" type="search" placeholder="50.123, 9.456" autocomplete="off"><select id="size" aria-label="Kantenlänge"><option value="400">400 m</option><option value="800">800 m</option><option value="1200" selected>1,2 km</option><option value="2000">2 km</option><option value="3000">3 km</option><option value="5000">5 km</option></select><button id="go" type="button">Laden</button><button id="around" type="button">Umkreis 20 km</button></div></div>
       <div id="hits"></div>
@@ -64,7 +64,7 @@
   <div>
     <h2>Fahrten übernehmen</h2>
     <canvas id="preview"></canvas>
-    <p>Die Leitfahrt gibt den Ausschnitt vor. Angehakte Fahrten in gleicher Richtung werden mit ihr gemittelt.</p>
+    <p>Klicke in der Vorschau auf eine Linie, um sie zur Leitfahrt zu machen. Die Leitfahrt gibt den Ausschnitt vor. Angehakte Fahrten in gleicher Richtung werden mit ihr gemittelt.</p>
     <div id="tracks"></div>
     <label>Anfang kürzen <output id="oFrom"></output><input id="from" type="range" min="0" max="100" step="0.5" value="0"></label>
     <label>Ende kürzen <output id="oTo"></output><input id="to" type="range" min="0" max="100" step="0.5" value="100"></label>
@@ -74,6 +74,6 @@
   </div>
 </dialog>
 <article id="report"></article>
-<script src="core.js?v=20261225i"></script><script src="gpx.js?v=20261225i"></script><script src="rides.js?v=20261225i"></script><script src="osm.js?v=20261225i"></script><script src="maps.js?v=20261225i"></script><script src="view3d.js?v=20261225i"></script><script src="app.js?v=20261225i"></script>
+<script src="core.js?v=20261226a"></script><script src="gpx.js?v=20261226a"></script><script src="rides.js?v=20261226a"></script><script src="osm.js?v=20261226a"></script><script src="maps.js?v=20261226a"></script><script src="view3d.js?v=20261226a"></script><script src="app.js?v=20261226a"></script>
 </body>
 </html>

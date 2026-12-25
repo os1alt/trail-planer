@@ -49,3 +49,8 @@ test('Gleiche Strecke wird erkannt, Nachbartrail und Rückweg nicht', () => {
   const a = run(1, 0); assert.ok(G.overlap(a, run(3, 2)) > 0.9); assert.ok(G.overlap(a, run(1, 60)) < 0.1);
   const b = run(0, 1); b.pts.reverse(); b.pts.forEach(p => { p.d = b.len - p.d; }); assert.ok(G.overlap(a, b) < 0.1);
 });
+test('Lange Touren: schnell, und nur der Ausschnitt zählt', () => {
+  const tour = k => { const pts = []; let l = 0; for (let i = 0; i < 6000; i++) { const p = { x: i * 6, y: 40 * Math.sin(i / 60) + rnd() * 3 + k, ele: 300, t: i, v: 6 }; if (i) l += Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y); p.d = l; pts.push(p); } return { name: '', pts, len: l }; };
+  const t = [0, 1, 2, -1, -2].map(tour), a = Date.now(), m = G.merge(t, 0, 0.5, 0.56); assert.equal(m.runs, 5); assert.ok(m.line.length > 900); assert.ok(Date.now() - a < 3000, `${Date.now() - a} ms`);
+  assert.throws(() => G.merge(t, 0), /höchstens 5 km/);
+});

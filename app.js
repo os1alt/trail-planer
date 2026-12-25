@@ -72,7 +72,7 @@
     if (!full) return;
     slow = T.simulate(D, { ...r, v0: r.v0 * 0.9, crr: r.crr * 1.3 }, P.maxEfh);
     fast = T.simulate(D, { ...r, v0: r.v0 * 1.1, crr: r.crr * 0.7 }, P.maxEfh);
-    TILT = T.banking(D, S, P.maxBank ?? 35); SEC = T.sections(P, D, 0.3, 1.25, TILT, S);
+    TILT = T.banking(D, S, P.maxBank ?? 35); SEC = T.sections(P, D, D.length > 3000 ? 1 : D.length > 1500 ? 0.6 : 0.3, 1.25, TILT, S);
     windows = new Map(D.feats.filter(f => f.fits && T.isJump(f.f)).map(f => [f.idx, T.speedWindow(D, f, r, P.maxEfh)]));
     measured = (P.measured || []).map(q => ({ ...nearest(q.x, q.y), v: q.v })).filter(q => q.dist < 6 && Number.isFinite(q.v)).sort((a, b) => a.i - b.i);
   }
@@ -283,7 +283,11 @@
       g.setLineDash([]); g.lineWidth = w * 1.8; g.strokeStyle = '#00000066'; g.stroke(p); g.setLineDash((st.dash || []).map(v => v * z)); g.lineWidth = w; g.strokeStyle = st.color; g.stroke(p); g.setLineDash([]);
     }
     if (ridesOn && rides.length) {
-      if (ridePaths.of !== t) { const p = new Path2D(), b = bounds(t, 50); for (const r of rides) for (const c of Rides.clip(r, b, 30)) { const st = t.overview ? 4 : 1; for (let i = 0; i < c.pts.length; i += st) { const q = local(t, c.pts[i].lat, c.pts[i].lon); i ? p.lineTo(...q) : p.moveTo(...q); } } ridePaths = { of: t, p }; }
+      if (ridePaths.of !== t) {
+        const p = new Path2D(), b = bounds(t, 50), la = (b.s + b.n) / 2, lo = (b.w + b.e) / 2, o = local(t, la, lo), h = 0.005, e = local(t, la, lo + h), n = local(t, la + h, lo), ex = (e[0] - o[0]) / h, ey = (e[1] - o[1]) / h, nx = (n[0] - o[0]) / h, ny = (n[1] - o[1]) / h, st = t.overview ? 5 : 1;
+        for (const r of rides) { let on = false; for (let i = 0; i < r.n; i += st) { const a = r.lat[i] / 1e7, c = r.lon[i] / 1e7; if (a < b.s || a > b.n || c < b.w || c > b.e) { on = false; continue; } const x = o[0] + (c - lo) * ex + (a - la) * nx, y = o[1] + (c - lo) * ey + (a - la) * ny; on ? p.lineTo(x, y) : p.moveTo(x, y); on = true; } }
+        ridePaths = { of: t, p };
+      }
       g.lineWidth = Math.max(1.4, min); g.strokeStyle = t.overview ? '#ff2e88aa' : '#ff2e8877'; g.stroke(ridePaths.p);
     }
   }
@@ -313,12 +317,12 @@
   // ---------- Übersicht: Umkreis von 20 km in 3D, Tippen lädt das feine Gelände ----------
   const HOME = 'trail-planer-ort', home = () => { try { return JSON.parse(localStorage.getItem(HOME)); } catch { return null; } };
   function closeOverview() { if (!stash) return; restore(stash); stash = null; sel = -1; cursor = null; $('back').hidden = true; document.body.classList.remove('overview'); terrainChanged(); update(); }
-  async function openOverview(p) {
+  async function openOverview(p, keep = true) {
     $('hits').replaceChildren(); if (p.lat < 0) return note('Online-Gelände gibt es im Planer bisher nur für die Nordhalbkugel.');
     note(`Umgebung von ${p.name.split(',')[0]} wird geladen …`); const R = 20000, zone = Gpx.zoneOf(p.lon), u = Gpx.toUtm(p.lat, p.lon, zone);
     try {
       const t = await Maps.terrain(Maps.frame(u.x - R, u.y - R, u.x + R, u.y + R, zone)); t.overview = p.name.split(',')[0].slice(0, 60); t.map = firstMap(t);
-      try { localStorage.setItem(HOME, JSON.stringify({ lat: p.lat, lon: p.lon, name: p.name })); } catch { /* dann eben ohne Merken */ }
+      if (keep) try { localStorage.setItem(HOME, JSON.stringify({ lat: p.lat, lon: p.lon, name: p.name })); } catch { /* dann eben ohne Merken */ }
       stash ??= snap(); clearTimeout(saveTimer); P = { ...P, name: t.overview, terrain: t, points: [], features: [], measured: [] }; sel = -1; cursor = null; waterOn = false; $('water').setAttribute('aria-pressed', false); pov = false; $('pov').setAttribute('aria-pressed', false);
       $('back').hidden = false; terrainChanged(); update(); setView('gl'); $('note').hidden = true;
     } catch (e) { note(e.message); }
@@ -492,7 +496,7 @@
 
   function drawCross(pos) {
     if (!$('crossBox').open || !D || !SEC) return;
-    const s = pos ? pos.s : cursor ?? 0, q = SEC.list[T.clamp(Math.round(s / 0.3), 0, SEC.list.length - 1)], c = $('cross'), g = fitCanvas(c), W = c.clientWidth, H = c.clientHeight;
+    const s = pos ? pos.s : cursor ?? 0, q = SEC.list[T.clamp(Math.round(s / ((SEC.list[1] || { s: 0.3 }).s || 0.3)), 0, SEC.list.length - 1)], c = $('cross'), g = fitCanvas(c), W = c.clientWidth, H = c.clientHeight;
     const pts = q.pts.filter(p => Math.abs(p.u) <= SEC.half + 3.5), mid = D.z[q.i], k = Math.min(W / (2 * SEC.half + 7), H / 5), X = u => W / 2 - u * k, Z = z => H * 0.62 - (z - mid) * k; // links = links in Fahrtrichtung
     g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(X(p.u), Z(p.z)) : g.moveTo(X(p.u), Z(p.z))); g.lineTo(X(pts[pts.length - 1].u), H); g.lineTo(X(pts[0].u), H); g.fillStyle = css('--soil'); g.fill();
     g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(X(p.u), Z(p.g)) : g.moveTo(X(p.u), Z(p.g))); g.strokeStyle = css('--ink'); g.lineWidth = 1.5; g.setLineDash([4, 3]); g.stroke(); g.setLineDash([]);
@@ -682,8 +686,22 @@
   picked('fGpx', async fs => {
     const zip = fs.find(f => /\.zip$/i.test(f.name)); if (zip) return loadExport(zip);
     const raw = []; for (const f of fs) if (Rides.isTrack(f.name)) raw.push(...await Rides.parse(f.name, new Uint8Array(await f.arrayBuffer()))); else raw.push(...Gpx.parseGpx(await f.text()));
+    if (!raw.length) throw new Error('In der Datei wurde keine Fahrt mit GPS-Punkten gefunden.');
+    const km = p => { let l = 0; for (let i = 1; i < p.length; i++) l += Math.hypot((p[i].lon - p[i - 1].lon) * 70000, (p[i].lat - p[i - 1].lat) * 111200); return l; };
+    if (raw.some(t => km(t.pts) > 5000)) return addTours(raw);
     closeOverview(); choose(raw);
   });
+  // Ganze Touren werden nicht selbst zur Strecke: als Linien zeigen, das Trailstück wird danach im Ausschnitt übernommen
+  async function addTours(raw) {
+    const known = new Set(rides.map(r => r.t0 + '/' + r.n)), neu = raw.map(Rides.pack).filter(r => !known.has(r.t0 + '/' + r.n));
+    rides = [...rides, ...neu]; ridePaths = { of: null }; ridesOn = true; $('ridesBtn').setAttribute('aria-pressed', true); rideText();
+    const d = await db; if (d) try { d.transaction('kv', 'readwrite').objectStore('kv').put(rides, 'rides'); } catch { /* bleibt bis zum Neuladen */ }
+    const t = P.terrain, here = t.zone && !t.demo && !t.overview && raw.some(q => Rides.clip(Rides.pack(q), bounds(t)).length);
+    if (here) { texture(); paint(); return takeHere(raw.map(Rides.pack)); }
+    if (t.overview && raw.some(q => Rides.clip(Rides.pack(q), bounds(t)).length)) { texture(); paint(); }
+    else { const p = raw[0].pts[raw[0].pts.length >> 1]; await openOverview({ lat: p.lat, lon: p.lon, name: 'deine Fahrten' }, false); }
+    note(`${raw.length === 1 ? 'Die Tour ist' : `${raw.length} Touren sind`} als pinke Linien zu sehen. Zoome zu deinem Trail, lade den Ausschnitt und klicke dann auf „Meine Fahrten hier übernehmen“.`);
+  }
   // Strava-Komplettexport: Fahrten im Umkreis von 25 km um die aktuelle Gegend merken (nur in diesem Browser)
   async function loadExport(f) {
     const t = P.terrain, h = home(), mid = t.zone && !t.demo ? Gpx.fromUtm(t.x0 % 1e6 + (t.nx - 1) * t.cell / 2, t.y0 + (t.ny - 1) * t.cell / 2, t.zone) : h; if (!mid) throw new Error('Öffne zuerst deine Gegend, zum Beispiel über „Umkreis 20 km“. Der Planer übernimmt nur Fahrten von dort.');
@@ -693,13 +711,14 @@
     const d = await db; if (d) try { d.transaction('kv', 'readwrite').objectStore('kv').put(rides, 'rides'); } catch { note('Die Fahrten konnten nicht gespeichert werden. Nach dem Neuladen musst du den Export noch einmal wählen.'); }
     note(rides.length ? `${num(rides.length, 0)} Fahrten aus deiner Gegend gefunden.${r.bad ? ` ${num(r.bad, 0)} Dateien waren nicht lesbar.` : ''}` : 'In deiner Gegend gibt es in diesem Export keine Fahrten.');
   }
-  function rideText() { $('rideBox').hidden = $('ridesBtn').hidden = !rides.length; $('rideInfo').textContent = rides.length ? `${num(rides.length, 0)} Fahrten aus Strava gespeichert, nur in diesem Browser.` : ''; }
+  function rideText() { $('rideBox').hidden = $('ridesBtn').hidden = !rides.length; $('rideInfo').textContent = rides.length ? `${num(rides.length, 0)} Fahrten gespeichert, nur in diesem Browser.` : ''; }
   $('ridesBtn').onclick = () => { ridesOn = !ridesOn; $('ridesBtn').setAttribute('aria-pressed', ridesOn); texture(); paint(); };
-  $('rideHere').onclick = () => {
-    const t = P.terrain; if (!t.zone || t.demo || t.overview) return note('Lade zuerst die Stelle, an der dein Trail liegt.');
-    const raw = rides.flatMap(r => Rides.clip(r, bounds(t))).sort((a, b) => b.len - a.len).slice(0, 40); if (!raw.length) return note('Durch diesen Ausschnitt führt keine deiner Fahrten.'); try { choose(raw); } catch (e) { note(e.message); }
-  };
-  $('rideDel').onclick = async () => { rides = []; ridesOn = false; ridePaths = { of: null }; rideText(); texture(); paint(); const d = await db; if (d) d.transaction('kv', 'readwrite').objectStore('kv').delete('rides'); note('Die Strava-Fahrten sind aus diesem Browser gelöscht.'); };
+  $('rideHere').onclick = () => takeHere(rides);
+  function takeHere(list) {
+    const t = P.terrain; if (!t.zone || t.demo || t.overview) return note('Zoome zuerst zu deinem Trail und klicke auf „Diesen Ausschnitt laden“.');
+    const raw = list.flatMap(r => Rides.clip(r, bounds(t))).sort((a, b) => b.len - a.len).slice(0, 40); if (!raw.length) return note('Durch diesen Ausschnitt führt keine deiner Fahrten.'); try { choose(raw); } catch (e) { note(e.message); }
+  }
+  $('rideDel').onclick = async () => { rides = []; ridesOn = false; ridePaths = { of: null }; rideText(); texture(); paint(); const d = await db; if (d) d.transaction('kv', 'readwrite').objectStore('kv').delete('rides'); note('Die gespeicherten Fahrten sind aus diesem Browser gelöscht.'); };
   db.then(d => { if (!d) return; try { const q = d.transaction('kv').objectStore('kv').get('rides'); q.onsuccess = () => { if (Array.isArray(q.result)) { rides = q.result; rideText(); } }; } catch { /* keine Fahrten */ } });
   function choose(raw) {
     if (!raw.length) throw new Error('In der Datei wurde keine Fahrt mit GPS-Punkten gefunden.');
@@ -707,12 +726,12 @@
     const p0 = raw[0].pts[0], o = use ? { x: P.terrain.x0, y: P.terrain.y0 } : Gpx.toUtm(p0.lat, p0.lon, pr.zone), tracks = raw.map(t => Gpx.localize(t, pr, o.x, o.y)).filter(t => t.len > 10);
     if (!tracks.length) throw new Error('Die Fahrten sind kürzer als 10 m.');
     const by = tracks.map((t, i) => [t.len, i]).sort((a, b) => a[0] - b[0]);
-    imp = { tracks, on: tracks.map(() => true), lead: by[by.length >> 1][1], use, o, zone: pr.zone, miss: real && !use }; $('onlineRow').hidden = use || nonlocal; $('from').value = 0; $('to').value = 100;
+    imp = { tracks, on: tracks.map(() => true), lead: by[by.length >> 1][1], use, o, zone: pr.zone, miss: real && !use }; $('onlineRow').hidden = use || nonlocal; $('from').value = 0; $('to').value = Math.min(100, Math.floor(4900 / tracks[imp.lead].len * 200) / 2);
     // Bei vielen Fahrten nur die anhaken, die mindestens 60 % der Leitfahrt mitfahren
     const many = tracks.length > 5, same = () => tracks.forEach((t, i) => { imp.on[i] = i === imp.lead || Gpx.overlap(tracks[imp.lead], t) > 0.6; $('tOn' + i).checked = imp.on[i]; });
     $('tracks').replaceChildren(...tracks.map((t, i) => {
       const cb = el('input', { type: 'checkbox', checked: true, id: 'tOn' + i, onchange: () => { imp.on[i] = cb.checked || i === imp.lead; cb.checked = imp.on[i]; merged(); } });
-      const ra = el('input', { type: 'radio', name: 'lead', id: 'tLead' + i, checked: i === imp.lead, onchange: () => { imp.lead = i; imp.on[i] = true; cb.checked = true; if (many) same(); merged(); } });
+      const ra = el('input', { type: 'radio', name: 'lead', id: 'tLead' + i, checked: i === imp.lead, onchange: () => { imp.lead = i; imp.on[i] = true; cb.checked = true; $('from').value = 0; $('to').value = Math.min(100, Math.floor(4900 / t.len * 200) / 2); if (many) same(); merged(); } });
       return el('div', {}, el('label', {}, cb, el('span', { textContent: `${t.name}, ${num(t.len, 0)} m${t.dur > 0 ? `, ${num(t.dur, 0)} s` : ''}` })), el('label', {}, ra, 'Leitfahrt'));
     }));
     if (many) same();
@@ -727,10 +746,11 @@
     $('dlgInfo').textContent = msg; $('take').disabled = !imp.res;
     const c = $('preview'), g = fitCanvas(c), all = imp.tracks.flatMap(t => t.pts), mm = k => all.reduce((r, p) => [Math.min(r[0], p[k]), Math.max(r[1], p[k])], [Infinity, -Infinity]), [x0, x1] = mm('x'), [y0, y1] = mm('y');
     const k = Math.min((c.clientWidth - 20) / (x1 - x0 || 1), (c.clientHeight - 20) / (y1 - y0 || 1)), X = p => c.clientWidth / 2 + (p.x - (x0 + x1) / 2) * k, Y = p => c.clientHeight / 2 - (p.y - (y0 + y1) / 2) * k;
+    c.onclick = e => { let b = -1, m = 25; imp.tracks.forEach((t, i) => t.pts.forEach(p => { const d = Math.hypot(X(p) - e.offsetX, Y(p) - e.offsetY); if (d < m - 0.01) { m = d; b = i; } })); if (b >= 0) $('tLead' + b).click(); };
     const ln = (pts, col, w) => { g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(X(p), Y(p)) : g.moveTo(X(p), Y(p))); g.strokeStyle = col; g.lineWidth = w; g.stroke(); };
     imp.tracks.forEach((t, i) => ln(t.pts, imp.on[i] ? css('--soil') : css('--line'), 1)); if (imp.res) { ln(imp.res.line, css('--tape'), 3); g.beginPath(); g.arc(X(imp.res.line[0]), Y(imp.res.line[0]), 6, 0, 7); g.fillStyle = css('--ink'); g.fill(); }
   }
-  $('from').oninput = $('to').oninput = $('online').onchange = merged;
+  let mergeTimer = 0; $('from').oninput = $('to').oninput = () => { const L = imp.tracks[imp.lead].len; $('oFrom').textContent = num($('from').value / 100 * L, 0) + ' m'; $('oTo').textContent = num((1 - $('to').value / 100) * L, 0) + ' m'; clearTimeout(mergeTimer); mergeTimer = setTimeout(() => imp && merged(), 120); }; $('online').onchange = merged;
   function wantOnline() { return !imp.use && !nonlocal && $('online').checked; }
   $('take').onclick = () => $('dlg').close('ok'); $('drop').onclick = () => $('dlg').close('');
   $('dlg').onclose = async () => {

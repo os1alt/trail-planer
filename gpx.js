@@ -95,26 +95,31 @@
 
   const median = a => { const b = a.filter(Number.isFinite).sort((p, q) => p - q), n = b.length; return n ? (b[(n - 1) >> 1] + b[n >> 1]) / 2 : NaN; };
 
+  // Punkte in Kästchen einsortieren, damit die Suche nach dem nächsten Punkt nicht jedes Mal alles durchläuft
+  function index(list, size) {
+    const m = new Map(), key = (a, b) => a * 1e6 + b;
+    list.forEach((r, ti) => r.forEach((p, j) => { const k = key(Math.floor(p.x / size), Math.floor(p.y / size)), c = m.get(k); c ? c.push(ti, j) : m.set(k, [ti, j]); }));
+    return (x, y, fn) => { const a = Math.floor(x / size), b = Math.floor(y / size); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) { const c = m.get(key(a + i, b + j)); if (c) for (let q = 0; q < c.length; q += 2) fn(c[q], c[q + 1]); } };
+  }
+  const MAX_LINE = 5000; // länger wird kein einzelner Trail
   // Mittelt Fahrten entlang der Leitfahrt. from/to = Ausschnitt der Leitfahrt (0..1).
   function merge(tracks, lead, from = 0, to = 1, maxDist = 15) {
     const L = tracks[lead].len, step = 2;
+    if ((to - from) * L > MAX_LINE) throw new Error(`Der Ausschnitt ist ${Math.round((to - from) * L / 100) / 10} km lang. Kürze Anfang und Ende auf höchstens 5 km.`.replace('.', ','));
     let ref = resample(tracks[lead].pts, step).filter((p, i) => i * step >= from * L && i * step <= to * L);
     if (ref.length < 5) throw new Error('Der gewählte Ausschnitt ist zu kurz (mindestens 10 m).');
-    const res = tracks.map(t => resample(t.pts, 1));
+    // Nur die Umgebung des Ausschnitts zählt, auch wenn die Fahrten viel länger sind
+    const xs = ref.map(p => p.x), ys = ref.map(p => p.y), pad = maxDist * 3, x0 = Math.min(...xs) - pad, x1 = Math.max(...xs) + pad, y0 = Math.min(...ys) - pad, y1 = Math.max(...ys) + pad;
+    const res = tracks.map(t => resample(t.pts, 1).map((p, i, a) => ({ ...p, dx: a[Math.min(a.length - 1, i + 1)].x - a[Math.max(0, i - 1)].x, dy: a[Math.min(a.length - 1, i + 1)].y - a[Math.max(0, i - 1)].y })).filter(p => p.x > x0 && p.x < x1 && p.y > y0 && p.y < y1)), find = index(res, maxDist);
     let runs = 1;
     for (let pass = 0; pass < 2; pass++) {
       const seen = new Set();
       ref = smooth(ref.map((p, i) => {
         const a = ref[Math.max(0, i - 2)], b = ref[Math.min(ref.length - 1, i + 2)], hx = b.x - a.x, hy = b.y - a.y, near = [];
-        res.forEach((r, ti) => {
-          let best = null, bd = maxDist;
-          for (let j = 1; j < r.length - 1; j++) {
-            const d = Math.hypot(r[j].x - p.x, r[j].y - p.y);
-            // Nur gleiche Fahrtrichtung zählt, damit der Rückweg nicht mitgemittelt wird
-            if (d < bd && (r[j + 1].x - r[j - 1].x) * hx + (r[j + 1].y - r[j - 1].y) * hy > 0) { bd = d; best = r[j]; }
-          }
-          if (best) { near.push(best); seen.add(ti); }
-        });
+        const best = [], bd = [];
+        // Nur gleiche Fahrtrichtung zählt, damit der Rückweg nicht mitgemittelt wird
+        find(p.x, p.y, (ti, j) => { const q = res[ti][j], d = Math.hypot(q.x - p.x, q.y - p.y); if (d < (bd[ti] ?? maxDist) && q.dx * hx + q.dy * hy > 0) { bd[ti] = d; best[ti] = q; } });
+        best.forEach((q, ti) => { near.push(q); seen.add(ti); });
         if (!near.length) return p;
         // Nur quer zur Fahrtrichtung verschieben, sonst staucht sich die Linie
         const h = Math.hypot(hx, hy) || 1, nx = -hy / h, ny = hx / h, off = median(near.map(q => (q.x - p.x) * nx + (q.y - p.y) * ny));
