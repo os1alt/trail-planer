@@ -124,11 +124,13 @@
       }
     }
     glFresh = true; rideT = null; loadMap();
+    if (scrollY) scrollTo({ top: 0 }); // am Handy steht die Karte über den Eingaben
     requestAnimationFrame(fitView);
   }
   // ---------- Online-Karten ----------
   let mapImg = null, shown = null, mapJob = 0; // shown: Quelle des sichtbaren Bildes
   // Das Kartenbild hängt am Gelände (t.map), damit es bei „Rückgängig“ zum Gelände passt
+  const squared = (i, t) => { const n = Math.min(Maps.px(t), Math.max(2048, i.naturalWidth)), c = el('canvas', { width: n, height: n }); c.getContext('2d').drawImage(i, 0, 0, n, n); return c; };
   async function loadMap() {
     const t = P.terrain, job = ++mapJob, m = t.map; mapImg = shown = null; glDirty = true; credit(); $('base').value = m ? m.key : ''; $('base').disabled = !t.zone || !!t.demo;
     for (const o of $('base').options) o.disabled = !!o.value && !Maps.covers(o.value, t);
@@ -139,7 +141,7 @@
     if (src.wms && !m.url) try { const r = await Maps.basemap(t, 'esri'); if (job !== mapJob) return; show(r.canvas, 'esri'); wait(); } catch { if (job !== mapJob) return; }
     try {
       let c;
-      if (m.url) { const i = new Image(); i.src = m.url; await i.decode(); c = el('canvas', { width: 2048, height: 2048 }); c.getContext('2d').drawImage(i, 0, 0, 2048, 2048); }
+      if (m.url) { const i = new Image(); i.src = m.url; await i.decode(); c = squared(i, t); }
       else {
         const r = await Maps.basemap(t, m.key); if (job !== mapJob) return; c = r.canvas;
         if (r.failed) note('Einige Kartenkacheln fehlen. Wähle das Kartenbild erneut, um sie nachzuladen.'); else if (src.embed) { m.url = c.toDataURL('image/jpeg', 0.85); savedTerrain = null; save(); }
@@ -159,10 +161,10 @@
   // Oberfläche für 3D: Kartenbild oder Relieffarbe mit Höhenlinien, auf Wunsch mit Wasserläufen
   function texture() {
     glDirty = true; if (!glv) return;
-    const t = P.terrain, W = (t.nx - 1) * t.cell, H = (t.ny - 1) * t.cell, c = el('canvas', { width: 2048, height: 2048 }), g = c.getContext('2d'), k = 2048 / Math.max(W, H);
-    if (mapImg) g.drawImage(mapImg, 0, 0); else { g.fillStyle = '#8b9a62'; g.fillRect(0, 0, 2048, 2048); }
-    const w = waterOn && flow(); if (w) g.drawImage(w.risk, 0, 0, 2048, 2048);
-    g.setTransform(2048 / W, 0, 0, -2048 / H, 0, 2048);
+    const t = P.terrain, W = (t.nx - 1) * t.cell, H = (t.ny - 1) * t.cell, N = mapImg ? mapImg.width : 2048, c = el('canvas', { width: N, height: N }), g = c.getContext('2d'), k = N / Math.max(W, H);
+    if (mapImg) g.drawImage(mapImg, 0, 0); else { g.fillStyle = '#8b9a62'; g.fillRect(0, 0, N, N); }
+    const w = waterOn && flow(); if (w) g.drawImage(w.risk, 0, 0, N, N);
+    g.setTransform(N / W, 0, 0, -N / H, 0, N);
     if (!mapImg) { g.lineWidth = 1.2 / k; g.strokeStyle = '#5a402c88'; g.stroke(contour); }
     if (w) { g.lineCap = 'round'; g.strokeStyle = '#0a5fb4'; g.lineWidth = Math.min(3 / k, 1.5); g.stroke(w.small); g.lineWidth = Math.min(6 / k, 3); g.stroke(w.big); }
     glv.setMap(c);
@@ -190,6 +192,11 @@
   }
   $('around').onclick = () => { const h = home(); $('q').value.trim() ? resolve(openOverview) : h ? openOverview(h) : note('Gib zuerst einen Ort ein.'); };
   $('back').onclick = closeOverview;
+  $('fine').onclick = async () => {
+    const t = P.terrain, e0 = t.x0 % 1e6, xs = P.points.map(p => p.x), ys = P.points.map(p => p.y), mid = a => (Math.min(...a) + Math.max(...a)) / 2, h = a => Math.max(400, (Math.max(...a) - Math.min(...a)) / 2 + 200);
+    note('Feines Gelände wird geladen …');
+    try { const f = await Maps.terrain(Maps.frame(e0 + mid(xs) - h(xs), t.y0 + mid(ys) - h(ys), e0 + mid(xs) + h(xs), t.y0 + mid(ys) + h(ys), t.zone)); f.map = t.map && !t.map.url ? { ...t.map } : firstMap(f); adopt(f); } catch (e) { note(e.message); }
+  };
   async function loadArea(p) {
     closeOverview(); $('hits').replaceChildren(); note('Gelände wird geladen …'); const h = +$('size').value / 2, zone = Gpx.zoneOf(p.lon), u = Gpx.toUtm(p.lat, p.lon, zone);
     if (p.lat < 0) return note('Online-Gelände gibt es im Planer bisher nur für die Nordhalbkugel.');
@@ -374,8 +381,9 @@
   function panel() {
     $('name').value = P.name; $('undo').disabled = !past.length; $('redo').disabled = !future.length;
     const t = P.terrain;
-    $('terrainInfo').textContent = t.demo ? 'Aktuell: erfundenes Beispielgelände.' : t.overview ? `Übersicht: 20 km rund um ${t.overview}.` : t.online ? `Aktuell: ${t.online.name}, ${num((t.nx - 1) * t.cell, 0)} × ${num((t.ny - 1) * t.cell, 0)} m. ${t.online.res < 1.5 ? 'Feine Daten, meist aus amtlichen Lasermessungen.' : `Kacheln mit etwa ${num(t.online.res, 0)} m Auflösung. Für die Sprungplanung ist das zu grob.`}` : t.coarse ? 'Aktuell: grobes Gelände aus GPS-Höhen. Tempo und Erdmassen sind damit nur grobe Schätzungen.' : `Aktuell: Geländemodell mit ${num(t.cell, t.cell % 1 ? 1 : 0)}-m-Raster, ${num((t.nx - 1) * t.cell, 0)} × ${num((t.ny - 1) * t.cell, 0)} m.${t.filled ? ` ${num(t.filled, 0)} fehlende Punkte wurden ergänzt.` : ''}`;
-    const nrw = !stash && Maps.covers('nrwdop', t); $('nrw').hidden = !nrw; if (nrw) $('nrwOpen').href = Maps.wmsUrl(Maps.BASE.nrwdop, t, 2048);
+    $('terrainInfo').textContent = t.demo ? 'Aktuell: erfundenes Beispielgelände.' : t.overview ? `Übersicht: 20 km rund um ${t.overview}.` : t.online ? `Aktuell: ${t.online.name}, ${num((t.nx - 1) * t.cell, 0)} × ${num((t.ny - 1) * t.cell, 0)} m. ${t.online.res < 1.5 ? 'Feine Daten, meist aus amtlichen Lasermessungen.' : `Kacheln mit etwa ${num(t.online.res, 0)} m Auflösung. Gut für den Überblick, für Sprünge zu grob.`}` : t.coarse ? 'Aktuell: grobes Gelände aus GPS-Höhen. Tempo und Erdmassen sind damit nur grobe Schätzungen.' : `Aktuell: Geländemodell mit ${num(t.cell, t.cell % 1 ? 1 : 0)}-m-Raster, ${num((t.nx - 1) * t.cell, 0)} × ${num((t.ny - 1) * t.cell, 0)} m.${t.filled ? ` ${num(t.filled, 0)} fehlende Punkte wurden ergänzt.` : ''}`;
+    const nrw = !stash && Maps.covers('nrwdop', t); $('nrw').hidden = !nrw; if (nrw) $('nrwOpen').href = Maps.wmsUrl(Maps.BASE.nrwdop, t, Maps.px(t));
+    $('fine').hidden = nonlocal || !(D && t.online && t.online.res > 1.5);
     $('calib').hidden = !D || measured.length < 5;
     const fact = (a, b) => [el('dt', { textContent: a }), el('dd', { textContent: b })];
     $('facts').replaceChildren(...(D ? [['Länge', num(D.length, 0) + ' m'], ['Gefälle', num((D.z[0] - D.z[D.n - 1]) / D.length * 100) + ' %'], ['Fahrzeit', num(S.time, 0) + ' s'], ['Auftrag', num(SEC.fill) + ' m³'], ['Abtrag', num(SEC.cut) + ' m³']] : []).map(a => el('div', {}, ...fact(...a))));
@@ -548,7 +556,7 @@
       if (use) t.zone = zone;
       let failed = '';
       if (online) {
-        note('Gelände wird geladen …'); const m = k => res.line.map(p => p[k]), span = k => Math.max(...m(k)) - Math.min(...m(k)), pad = 80, px = Math.max(pad, 160 - span('x') / 2), py = Math.max(pad, 160 - span('y') / 2);
+        note('Gelände wird geladen …'); const m = k => res.line.map(p => p[k]), span = k => Math.max(...m(k)) - Math.min(...m(k)), pad = 400, px = Math.max(pad, 600 - span('x') / 2), py = Math.max(pad, 600 - span('y') / 2);
         try { t = await Maps.terrain(Maps.frame(o.x + Math.min(...m('x')) - px, o.y + Math.min(...m('y')) - py, o.x + Math.max(...m('x')) + px, o.y + Math.max(...m('y')) + py, zone)); t.map = firstMap(t); const dx = o.x - t.x0, dy = o.y - t.y0; mv = p => ({ ...p, x: p.x + dx, y: p.y + dy }); } catch (e) { failed = e.message + ' Die Höhen kommen deshalb grob aus dem GPS. '; }
       }
       if (!use && (!online || failed)) { t = Gpx.terrainFromLine(res.line, o.x, o.y); const sh = t.shift; mv = p => ({ ...p, x: p.x - sh.x, y: p.y - sh.y }); t.zone = zone; }
@@ -563,7 +571,7 @@
     const t = P.terrain, i = new Image(); i.src = URL.createObjectURL(f);
     try { await i.decode(); } catch { throw new Error('Das Bild konnte nicht gelesen werden.'); } finally { setTimeout(() => URL.revokeObjectURL(i.src), 5000); }
     if (Math.abs(i.naturalWidth / i.naturalHeight - 1) > 0.02) throw new Error('Das Bild muss quadratisch sein, so wie es Schritt 1 liefert. Bitte nicht zuschneiden und keinen Screenshot nehmen.');
-    const c = el('canvas', { width: 2048, height: 2048 }); c.getContext('2d').drawImage(i, 0, 0, 2048, 2048);
+    const c = squared(i, t);
     t.map = { key: 'nrwdop', url: c.toDataURL('image/jpeg', 0.88), chosen: true }; savedTerrain = null; save(); await loadMap(); note('NRW-Luftbild liegt jetzt auf dem Gelände.');
   });
   picked('fJson', async ([f]) => {

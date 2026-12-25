@@ -15,6 +15,10 @@
     bkg: { name: 'basemap.de (nur Deutschland)', max: 17, embed: true, url: (z, x, y) => `https://sgx.geodatenzentrum.de/wmts_basemapde/tile/1.0.0/de_basemapde_web_raster_farbe/default/GLOBAL_WEBMERCATOR/${z}/${y}/${x}.png`, link: 'https://basemap.de', credit: '© basemap.de / BKG' },
   };
 
+  // Handys bekommen kleinere Raster und Bilder, damit der Speicher reicht
+  const phone = typeof navigator !== 'undefined' && /Android|iPhone|iPad|Mobile/.test(navigator.userAgent || '');
+  const px = t => !phone && Math.max(t.nx, t.ny) * t.cell > 1000 ? 4096 : 2048;
+
   // Web-Mercator, normiert auf 0..1
   const merc = p => { const s = Math.sin(p.lat * Math.PI / 180); return { x: p.lon / 360 + 0.5, y: 0.5 - Math.atanh(s) / (2 * Math.PI) }; };
   // Lokale Meter -> Mercator. Zwischen den vier Ecken bilinear, bei wenigen km Kantenlänge genauer als 10 cm.
@@ -32,9 +36,9 @@
   // WMS liefert den Ausschnitt direkt in UTM, passend zum Raster
   const wmsUrl = (s, t, size) => { const e = t.x0 % 1e6; return `${s.wms}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=${s.layer}&STYLES=&CRS=EPSG:${25800 + s.zone}&BBOX=${e},${t.y0},${e + (t.nx - 1) * t.cell},${t.y0 + (t.ny - 1) * t.cell}&WIDTH=${size}&HEIGHT=${size}&FORMAT=${s.format}`; };
   async function wms(t, src) {
-    const c = Object.assign(document.createElement('canvas'), { width: 2048, height: 2048 }), g = c.getContext('2d'), url = wmsUrl(src, t, 2048);
+    const C = px(t), c = Object.assign(document.createElement('canvas'), { width: C, height: C }), g = c.getContext('2d'), url = wmsUrl(src, t, C);
     const r = await fetch(url, { signal: AbortSignal.timeout(20000) }); if (!r.ok || !/^image\//.test(r.headers.get('content-type') || '')) throw new Error('kein Bild');
-    g.drawImage(await createImageBitmap(await r.blob()), 0, 0, 2048, 2048); return { canvas: c, failed: 0 };
+    g.drawImage(await createImageBitmap(await r.blob()), 0, 0, C, C); return { canvas: c, failed: 0 };
   }
 
   async function image(url) { // null = Kachel gibt es nicht
@@ -53,7 +57,7 @@
 
   // Leeres Raster in UTM: Mittelpunkt/Größe -> { nx, ny, cell, x0, y0, zone }
   function frame(x0, y0, x1, y1, zone) {
-    const cell = Math.max(1, Math.ceil(Math.sqrt((x1 - x0) * (y1 - y0) / 2.3e6) * 2) / 2);
+    const cell = Math.max(1, Math.ceil(Math.sqrt((x1 - x0) * (y1 - y0) / (phone ? 2.4e6 : 6e6)) * 2) / 2);
     x0 = Math.floor(x0); y0 = Math.floor(y0);
     return { nx: Math.ceil((x1 - x0) / cell) + 1, ny: Math.ceil((y1 - y0) / cell) + 1, cell, x0, y0, zone };
   }
@@ -69,9 +73,14 @@
       throw new Error('Für diese Gegend gibt es keine Höhendaten.');
     }));
     const z = new Float32Array(t.nx * t.ny), n = 2 ** src.max;
+    let lx = -1, ly = -1, tz = 0, N = 0, ox = -1, oy = -1, oz = -1, own = null; // zuletzt benutzte Kachel, spart Millionen Suchen
     for (let j = 0; j < t.ny; j++) for (let i = 0; i < t.nx; i++) {
-      const m = w.f(i * t.cell, j * t.cell), tz = use.get(`${Math.floor(m.x * n)}/${Math.floor(m.y * n)}`), N = 2 ** tz * S, gx = m.x * N - 0.5, gy = m.y * N - 0.5;
-      const ox = Math.floor(m.x * N / S), oy = Math.floor(m.y * N / S), own = done.get(`${tz}/${ox}/${oy}`), px = Math.floor(gx), py = Math.floor(gy), u = gx - px, v = gy - py;
+      const m = w.f(i * t.cell, j * t.cell), ax = Math.floor(m.x * n), ay = Math.floor(m.y * n);
+      if (ax !== lx || ay !== ly) { lx = ax; ly = ay; tz = use.get(`${ax}/${ay}`); N = 2 ** tz * S; }
+      const gx = m.x * N - 0.5, gy = m.y * N - 0.5, qx = Math.floor(m.x * N / S), qy = Math.floor(m.y * N / S), px = Math.floor(gx), py = Math.floor(gy), u = gx - px, v = gy - py;
+      if (qx !== ox || qy !== oy || tz !== oz) { ox = qx; oy = qy; oz = tz; own = done.get(`${tz}/${ox}/${oy}`); }
+      const bx = px - ox * S, by = py - oy * S;
+      if (bx >= 0 && by >= 0 && bx < S - 1 && by < S - 1) { const k = by * S + bx; z[j * t.nx + i] = (own[k] * (1 - u) + own[k + 1] * u) * (1 - v) + (own[k + S] * (1 - u) + own[k + S + 1] * u) * v; continue; }
       const at = (a, b) => { const d = done.get(`${tz}/${Math.floor(a / S)}/${Math.floor(b / S)}`); if (d) return d[(b % S) * S + a % S]; return own[Math.min(S - 1, Math.max(0, b - oy * S)) * S + Math.min(S - 1, Math.max(0, a - ox * S))]; };
       z[j * t.nx + i] = (at(px, py) * (1 - u) + at(px + 1, py) * u) * (1 - v) + (at(px, py + 1) * (1 - u) + at(px + 1, py + 1) * u) * v;
     }
@@ -92,8 +101,9 @@
   async function basemap(t, key) {
     const src = BASE[key]; if (src.wms) return wms(t, src);
     const w = warp(t); let z = src.max;
-    while (tilesIn(w.box, z).length > (src.tiles || 30)) z--;
-    const n = 2 ** z * 256, C = 2048, c = Object.assign(document.createElement('canvas'), { width: C, height: C }), g = c.getContext('2d');
+    const C = px(t), most = src.tiles ? src.tiles * (C > 2048 ? 3 : 1) : 30;
+    while (tilesIn(w.box, z).length > most) z--;
+    const n = 2 ** z * 256, c = Object.assign(document.createElement('canvas'), { width: C, height: C }), g = c.getContext('2d');
     // Affine Abbildung Kachelpixel -> Bild aus drei Ecken (Nordwest, Nordost, Südwest)
     const o = w.f(0, w.H), a = w.f(w.W, w.H), b = w.f(0, 0), ax = (a.x - o.x) * n, ay = (a.y - o.y) * n, bx = (b.x - o.x) * n, by = (b.y - o.y) * n, det = (ax * by - bx * ay) / C;
     g.fillStyle = '#ddd'; g.fillRect(0, 0, C, C); g.setTransform(by / det, -ay / det, -bx / det, ax / det, 0, 0);
@@ -118,6 +128,6 @@
     if (!r.length) throw new Error('Ort nicht gefunden.');
     return r.map(q => ({ lat: +q.lat, lon: +q.lon, name: String(q.display_name) }));
   }
-  root.Maps = { HEIGHTS, BASE, merc, warp, tilesIn, covers, wmsUrl, frame, fillHeights, terrain, basemap, find };
+  root.Maps = { HEIGHTS, BASE, merc, warp, tilesIn, covers, wmsUrl, px, frame, fillHeights, terrain, basemap, find };
   if (typeof module !== 'undefined') module.exports = root.Maps;
 })(typeof window !== 'undefined' ? window : globalThis);

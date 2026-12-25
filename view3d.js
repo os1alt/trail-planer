@@ -29,7 +29,7 @@
     setMap(null);
     gl.enableVertexAttribArray(P); gl.enableVertexAttribArray(C);
     const cam = { yaw: -2.2, pitch: 0.5, dist: 60, t: [0, 0, 0] };
-    let meshes = [], origin = [0, 0, 0], mat = null, dyn = null;
+    let meshes = [], outer = null, origin = [0, 0, 0], mat = null, dyn = null;
 
     const upload = (mode, pos, col, idx) => {
       const buf = (t, d) => { const b = gl.createBuffer(); gl.bindBuffer(t, b); gl.bufferData(t, d, gl.STATIC_DRAW); return b; };
@@ -68,15 +68,19 @@
         dug[k] = u; z[k] = u <= sec.half + r ? Math.min(p.z, g0[k] + 9) - 0.25 : p.z - 0.04;
       }
       const was = origin;
-      origin = [(x0 + x1) / 2, (y0 + y1) / 2, T.heightAt(terrain, (x0 + x1) / 2, (y0 + y1) / 2)];
+      // Nullpunkt bleibt die Geländemitte, damit die Umgebung beim Bearbeiten nicht neu gebaut werden muss
+      const mid = [(x0 + x1) / 2, (y0 + y1) / 2, T.heightAt(terrain, (x0 + x1) / 2, (y0 + y1) / 2)];
+      origin = [W / 2, H / 2, T.heightAt(terrain, W / 2, H / 2)];
       if (keepCam) cam.t = cam.t.map((v, i) => v + was[i] - origin[i]); // Kamera bleibt am selben Ort
       uv = [origin[0], origin[1], 1 / W, 1 / H];
       meshes.push(grid(nx, ny, (i, j) => [x0 + i * r, y0 + j * r, z[j * nx + i]], (i, j) => Math.abs(z[j * nx + i] - g0[j * nx + i]) > 0.06 && dug[j * nx + i] < 99 ? EARTH : ground()));
       // Restliches Gelände gröber drumherum, innen ausgespart
       if (x0 > 0 || y0 > 0 || x1 < W || y1 < H) {
-        const R = Math.max(1, Math.sqrt(W * H / 120000)), mx = Math.ceil(W / R), my = Math.ceil(H / R), X = i => W * i / mx, Y = j => H * j / my;
-        meshes.push(grid(mx + 1, my + 1, (i, j) => [X(i), Y(j), T.heightAt(terrain, X(i), Y(j))], ground, (i, j) => X(i) > x0 && X(i + 1) < x1 && Y(j) > y0 && Y(j + 1) < y1));
-      }
+        const R = Math.max(1, Math.sqrt(W * H / 250000)), mx = Math.ceil(W / R), my = Math.ceil(H / R), X = i => W * i / mx, Y = j => H * j / my;
+        const key = [x0, y0, x1, y1, !!img].map(v => typeof v === 'number' ? Math.round(v / 10) : v).join();
+        // Leicht eingerückt, damit kleine Änderungen am Trail keine Lücke reißen
+        if (!outer || outer.key !== key || outer.terrain !== terrain) { outer && free(outer); outer = grid(mx + 1, my + 1, (i, j) => [X(i), Y(j), T.heightAt(terrain, X(i), Y(j))], ground, (i, j) => X(i) > x0 + 10 && X(i + 1) < x1 - 10 && Y(j) > y0 + 10 && Y(j + 1) < y1 - 10); Object.assign(outer, { key, terrain }); }
+      } else if (outer) { free(outer); outer = null; }
       if (sec) {
         const cols = sec.list[0].pts.map((p, i) => i).filter(i => Math.abs(sec.list[0].pts[i].u) <= sec.half + 2.5), n = cols.length;
         meshes.push(grid(n, sec.list.length, (i, j) => { const p = sec.list[j].pts[cols[i]]; return [p.x, p.y, p.z + 0.03]; }, (i, j) => {
@@ -90,7 +94,7 @@
           meshes.push(upload(gl.LINE_STRIP, pos, col), upload(gl.LINE_STRIP, pos.map((v, i) => i % 3 === 2 ? v + 0.06 : v), col));
         }
       }
-      if (!keepCam) { cam.t = [0, 0, 0]; cam.dist = Math.max(x1 - x0, y1 - y0) * 0.95; cam.pitch = terrain.overview ? 0.95 : 0.6; if (terrain.overview) cam.yaw = -Math.PI / 2; }
+      if (!keepCam) { cam.t = mid.map((v, i) => v - origin[i]); cam.dist = Math.max(x1 - x0, y1 - y0) * 0.95; cam.pitch = terrain.overview ? 0.95 : 0.6; if (terrain.overview) cam.yaw = -Math.PI / 2; }
     }
     const xy = (d, s) => { const f = Math.max(0, Math.min(d.n - 1, s * 10)), i = Math.min(Math.floor(f), d.n - 2), u = f - i; return [d.x[i] + (d.x[i + 1] - d.x[i]) * u, d.y[i] + (d.y[i + 1] - d.y[i]) * u]; };
 
@@ -104,7 +108,7 @@
       mat = mul(proj, [rt[0], up[0], back[0], 0, rt[1], up[1], back[1], 0, rt[2], up[2], back[2], 0, -dot(rt, eye), -dot(up, eye), -dot(back, eye), 1]);
       look = { eye, rt, up, back, q, as: h / w };
       gl.uniformMatrix4fv(M, false, new Float32Array(mat)); gl.uniform4fv(Q, uv);
-      const all = meshes.slice();
+      const all = outer ? [...meshes, outer] : meshes.slice();
       if (rider && !pov) { dyn && free(dyn); dyn = upload(gl.POINTS, [rider[0] - origin[0], rider[1] - origin[1], rider[2] + 0.5 - origin[2]], [1, 1, 1, 0]); all.push(dyn); }
       marks.forEach(free); marks = [];
       const loc = p => [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]], rep = (n, c) => Array.from({ length: n }, () => c).flat();
