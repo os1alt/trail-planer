@@ -2,7 +2,36 @@
 (function (root) {
   'use strict';
   const VS = 'attribute vec3 p;attribute vec4 c;uniform mat4 m;uniform vec4 q;varying vec4 k;varying vec2 t;varying float d;uniform float z;void main(){t=(p.xy+q.xy)*q.zw;gl_Position=m*vec4(p,1.);gl_PointSize=z;k=c;d=gl_Position.w;}';
-  const FS = 'precision mediump float;varying vec4 k;varying vec2 t;varying float d;uniform sampler2D s;uniform vec2 f;void main(){if(k.a<-.5){float r=length(gl_PointCoord-.5);if(r>.5)discard;gl_FragColor=vec4(r>.34?1.-k.rgb:k.rgb,1.);return;}vec3 c=k.rgb*mix(vec3(1.),texture2D(s,vec2(t.x,1.-t.y)).rgb,k.a);gl_FragColor=vec4(mix(c,vec3(.80,.87,.91),smoothstep(f.x,f.y,d)),1.);}';
+  const FS = `#extension GL_OES_standard_derivatives : enable
+precision highp float;
+varying vec4 k; varying vec2 t; varying float d;
+uniform sampler2D s, s2; uniform vec2 f; uniform vec4 r; uniform vec3 g; uniform float o;
+// s: Kartenbild, s2: scharfes Nahbild im Ausschnitt r, g: Farbausgleich, o: 1 = Luftbild aufbereiten
+vec3 look(vec2 u) {
+  vec3 c = texture2D(s, u).rgb;
+  vec2 v = (u - r.xy) * r.zw;
+  if (r.z > 0. && v.x > 0. && v.y > 0. && v.x < 1. && v.y < 1.) {
+    vec2 e = smoothstep(0., .12, min(v, 1. - v));
+    c = mix(c, texture2D(s2, v).rgb, e.x * e.y);
+  }
+  return c;
+}
+void main() {
+  if (k.a < -.5) { float q = length(gl_PointCoord - .5); if (q > .5) discard; gl_FragColor = vec4(q > .34 ? 1. - k.rgb : k.rgb, 1.); return; }
+  vec3 c = k.rgb;
+  if (k.a > 0.) {
+    vec2 u = vec2(t.x, 1. - t.y); vec3 m = look(u);
+    if (o > 0.) {
+      // Kanten nachschärfen (Baumkronen, Wege) und Schatten aufhellen
+      vec2 p = max(fwidth(u), vec2(1. / 8192.));
+      vec3 a = (look(u + vec2(p.x, 0.)) + look(u - vec2(p.x, 0.)) + look(u + vec2(0., p.y)) + look(u - vec2(0., p.y))) * .25;
+      m = clamp(m + (m - a) * .7, 0., 1.);
+      m = pow(m, vec3(o));
+    }
+    c *= mix(vec3(1.), m * g, k.a);
+  }
+  gl_FragColor = vec4(mix(c, vec3(.80, .87, .91), smoothstep(f.x, f.y, d)), 1.);
+}`;
   const mul = (a, b) => { const o = new Array(16); for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + j] * b[i * 4 + k]; o[i * 4 + j] = s; } return o; };
   const norm = a => { const l = Math.hypot(...a) || 1; return a.map(v => v / l); };
   const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -11,15 +40,20 @@
 
   function create(canvas) {
     const gl = canvas.getContext('webgl', { antialias: true });
-    if (!gl || !gl.getExtension('OES_element_index_uint')) return null;
+    if (!gl || !gl.getExtension('OES_element_index_uint') || !gl.getExtension('OES_standard_derivatives')) return null;
     const prog = gl.createProgram();
     for (const [t, src] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]]) { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(prog, s); }
     gl.linkProgram(prog); gl.useProgram(prog); gl.enable(gl.DEPTH_TEST);
-    const P = gl.getAttribLocation(prog, 'p'), C = gl.getAttribLocation(prog, 'c'), M = gl.getUniformLocation(prog, 'm'), Q = gl.getUniformLocation(prog, 'q'), Z = gl.getUniformLocation(prog, 'z'), F = gl.getUniformLocation(prog, 'f');
-    const tex = gl.createTexture(), texBack = gl.createTexture(), aniso = gl.getExtension('EXT_texture_filter_anisotropic'); let img = null, uv = [0, 0, 1, 1];
-    const EARTH = [0.56, 0.4, 0.28, 0], ground = () => img ? [1.2, 1.2, 1.2, 1] : [0.5, 0.56, 0.36, 0];
+    const P = gl.getAttribLocation(prog, 'p'), C = gl.getAttribLocation(prog, 'c'), M = gl.getUniformLocation(prog, 'm'), Q = gl.getUniformLocation(prog, 'q'), Z = gl.getUniformLocation(prog, 'z'), F = gl.getUniformLocation(prog, 'f'), R = gl.getUniformLocation(prog, 'r'), GA = gl.getUniformLocation(prog, 'g'), O = gl.getUniformLocation(prog, 'o');
+    gl.uniform1i(gl.getUniformLocation(prog, 's2'), 1);
+    const tex = gl.createTexture(), texBack = gl.createTexture(), texNear = gl.createTexture(), aniso = gl.getExtension('EXT_texture_filter_anisotropic'); let img = null, uv = [0, 0, 1, 1];
+    const EARTH = [0.56, 0.4, 0.28, 0], ground = () => img ? [1.05, 1.05, 1.05, 1] : [0.5, 0.56, 0.36, 0];
     // c.a = Anteil der Kartentextur
     function setMap(c) { img = c; fillTex(tex, c); }
+    let near = [0, 0, 0, 0], photo = 0, photoBack = 0, gain = [1, 1, 1];
+    // Nahbild: Lage als Anteil des Geländes (x, y von oben, Breite, Höhe)
+    function setDetail(c, x, y, w, h) { near = c ? [x, y, 1 / w, 1 / h] : [0, 0, 0, 0]; gl.activeTexture(gl.TEXTURE1); fillTex(texNear, c); gl.activeTexture(gl.TEXTURE0); }
+    const setLook = (p, q, g) => { photo = p; photoBack = q; gain = g || [1, 1, 1]; };
     function fillTex(target, c) {
       gl.bindTexture(gl.TEXTURE_2D, target);
       if (!c) { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, 1, 1, 0, gl.RGB, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255])); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); return; }
@@ -27,7 +61,7 @@
       for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
       if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 8);
     }
-    setMap(null);
+    setMap(null); setDetail(null);
     gl.enableVertexAttribArray(P); gl.enableVertexAttribArray(C);
     const cam = { yaw: -2.2, pitch: 0.5, dist: 60, t: [0, 0, 0] };
     let meshes = [], outer = null, scene2 = null, size = 1000, over = false, origin = [0, 0, 0], mat = null, dyn = null;
@@ -102,8 +136,10 @@
       if (scene2) { free(scene2); scene2 = null; } if (!b) return;
       const T = root.Trail, t = b.terrain, dx = t.x0 % 1e6 - terrain.x0 % 1e6, dy = t.y0 - terrain.y0, W = (terrain.nx - 1) * terrain.cell, H = (terrain.ny - 1) * terrain.cell, c = t.cell, n = 1;
       const keep = origin; origin = [W / 2, H / 2, T.heightAt(terrain, W / 2, H / 2)];
-      const X = i => dx + i * c * n, Y = j => dy + j * c * n, deep = (x, y) => x > c && y > c && x < W - c && y < H - c, inn = (x, y) => x > 0 && y > 0 && x < W && y < H;
-      scene2 = grid(t.nx, t.ny, (i, j) => { const x = X(i), y = Y(j); return [x, y, t.z[j * t.nx + i] - (inn(x, y) ? 3 : 0)]; }, () => [1.2, 1.2, 1.2, 1], (i, j) => deep(X(i), Y(j)) && deep(X(i + 1), Y(j + 1)));
+      const X = i => dx + i * c * n, Y = j => dy + j * c * n, deep = (x, y) => x > c && y > c && x < W - c && y < H - c, near2 = (x, y) => x > -c && y > -c && x < W + c && y < H + c;
+      // Am Übergang unter dem tiefsten Punkt des feinen Geländes bleiben, damit nichts hineinragt
+      const low = (x, y, z) => { for (let b = -1; b <= 1; b += 0.25) for (let a = -1; a <= 1; a += 0.25) { const p = x + a * c, q = y + b * c; if (p >= 0 && q >= 0 && p <= W && q <= H) z = Math.min(z, T.heightAt(terrain, p, q) - 1.5); } return z; };
+      scene2 = grid(t.nx, t.ny, (i, j) => { const x = X(i), y = Y(j); return [x, y, near2(x, y) ? low(x, y, t.z[j * t.nx + i]) : t.z[j * t.nx + i]]; }, () => [1.05, 1.05, 1.05, 1], (i, j) => deep(X(i), Y(j)) && deep(X(i + 1), Y(j + 1)));
       scene2.uv = [origin[0] - dx, origin[1] - dy, 1 / ((t.nx - 1) * c), 1 / ((t.ny - 1) * c)]; scene2.size = (t.nx - 1) * c; origin = keep;
       fillTex(texBack, b.canvas);
     }
@@ -133,6 +169,7 @@
       if (extra.points && extra.points.length) marks.push(upload(gl.POINTS, extra.points.flatMap(loc), extra.points.flatMap((_, i) => i ? [1, 1, 1, -1] : [0.83, 0, 0.42, -1])));
       all.push(...marks);
       for (const o of all) {
+        gl.uniform4fv(R, o === scene2 ? [0, 0, 0, 0] : near); gl.uniform1f(O, o === scene2 ? photoBack : photo); gl.uniform3fv(GA, o === scene2 ? gain : [1, 1, 1]);
         if (scene2) { gl.bindTexture(gl.TEXTURE_2D, o === scene2 ? texBack : tex); gl.uniform4fv(Q, o === scene2 ? scene2.uv : uv); } else gl.bindTexture(gl.TEXTURE_2D, tex);
         gl[marks.includes(o) && !o.deep ? 'disable' : 'enable'](gl.DEPTH_TEST); // Punkte bleiben auch hinter Kuppen greifbar
         gl.bindBuffer(gl.ARRAY_BUFFER, o.p); gl.vertexAttribPointer(P, 3, gl.FLOAT, false, 0, 0);
@@ -158,7 +195,8 @@
     }
     const pan = (dx, dy) => { const k = cam.dist / canvas.clientHeight, c = Math.cos(cam.yaw), s = Math.sin(cam.yaw); cam.t[0] += (s * dx - c * dy) * k; cam.t[1] += (-c * dx - s * dy) * k; };
     const focus = (x, y, z, dist, yaw) => { cam.t = [x - origin[0], y - origin[1], z - origin[2]]; cam.dist = dist; cam.pitch = 0.32; if (yaw != null) cam.yaw = yaw; };
-    return { setMap, setBackdrop, setScene, render, pick, project, pan, focus, cam };
+    const center = () => [cam.t[0] + origin[0], cam.t[1] + origin[1]];
+    return { setMap, setDetail, setLook, center, setBackdrop, setScene, render, pick, project, pan, focus, cam };
   }
   root.View3D = { create };
 })(window);

@@ -35,6 +35,8 @@ Dann `http://localhost:8000` öffnen.
 | [Geobasis NRW](https://www.bezreg-koeln.nrw.de/geobasis-nrw) | Luftbild und topografische Karte | nur NRW. Das Luftbild ersetzt dort das Satellitenbild, sobald es geladen ist. |
 | [basemap.de](https://basemap.de) | Kartenbild | nur Deutschland, wird in der Projektdatei mitgespeichert |
 
+„Waldboden aus Laserdaten“ zeigt das Gelände ohne Bäume: Wege, Gräben und Kanten im Wald, Mulden bläulich. „Luftbild scharf“ ist voreingestellt und deckt bis etwa 1,2 km Kantenlänge den ganzen Ausschnitt ab, darüber nur die Umgebung der gezeigten Stelle. „Satellit (Winter)“ ist gröber und aus mehreren Aufnahmen zusammengesetzt, zeigt den Laubwald aber oft ohne Laub.
+
 Kommt das NRW-Luftbild nicht von allein, öffnet „NRW-Luftbild öffnen“ den passenden Ausschnitt beim Landesdienst. Das gespeicherte Bild lässt sich danach in den Planer laden und bleibt im Projekt.
 
 Beim Laden erfahren diese Dienste, welche Gegend du ansiehst. Die GPX-Datei selbst verlässt den Browser nicht, Strecken werden nur dort gespeichert. Ist nichts erreichbar, nimmt der Planer GPS-Höhen. Das reicht zum Ausprobieren, nicht zum Bauen.

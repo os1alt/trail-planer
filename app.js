@@ -54,7 +54,7 @@
     try {
       const st = d.transaction('kv').objectStore('kv'), get = k => new Promise((ok, no) => { const r = st.get(k); r.onsuccess = () => ok(r.result); r.onerror = no; });
       const [terrain, p] = await Promise.all([get('terrain'), get('project')]);
-      if (terrain && p) { savedTerrain = terrain; if (terrain.map && !terrain.map.chosen && /^(osm|bkg)$/.test(terrain.map.key)) terrain.map = firstMap(terrain); /* früherer Standard war die Straßenkarte */ return { ...p, terrain }; }
+      if (terrain && p) { savedTerrain = terrain; if (terrain.map && !terrain.map.chosen && !terrain.map.url) terrain.map = firstMap(); /* früher waren andere Bilder voreingestellt */ return { ...p, terrain }; }
     } catch { /* Beispiel laden */ }
     return null;
   }
@@ -132,43 +132,89 @@
   // Das Kartenbild hängt am Gelände (t.map), damit es bei „Rückgängig“ zum Gelände passt
   const squared = (i, t) => { const n = Math.min(Maps.px(t), Math.max(2048, i.naturalWidth)), c = el('canvas', { width: n, height: n }); c.getContext('2d').drawImage(i, 0, 0, n, n); return c; };
   async function loadMap() {
-    const t = P.terrain, job = ++mapJob, m = t.map; mapImg = shown = null; glDirty = true; credit(); $('base').value = m ? m.key : ''; $('base').disabled = !t.zone || !!t.demo;
+    const t = P.terrain, job = ++mapJob, m = t.map; mapImg = shown = detail = null; glDirty = true; credit(); $('base').value = m ? m.key : ''; $('base').disabled = !t.zone || !!t.demo;
     for (const o of $('base').options) o.disabled = !!o.value && !Maps.covers(o.value, t);
     texture(); paint(); if (!m) return;
-    const show = (c, key) => { mapImg = c; shown = key; texture(); credit(); paint(); }, wait = () => { $('credit').hidden = false; $('credit').append(' Kartenbild lädt …'); };
-    const src = Maps.BASE[m.key]; wait();
+    const show = (c, key) => { mapImg = c; shown = key; detail = null; texture(); tone(); credit(); paint(); }, wait = () => { $('credit').hidden = false; $('credit').append(document.createTextNode(' Kartenbild lädt …')); };
+    const src = Maps.BASE[m.key]; sharpening = !!src.near && Maps.sharp(t); if (src.local) return show(forestFloor(t), m.key); wait();
     // Landesdienste antworten manchmal langsam oder gar nicht: Satellitenbild sofort zeigen, danach ersetzen
-    if (src.wms && !m.url) try { const r = await Maps.basemap(t, 'esri'); if (job !== mapJob) return; show(r.canvas, 'esri'); wait(); } catch { if (job !== mapJob) return; }
+    if ((src.wms || src.near) && !m.url) try { const r = await Maps.basemap(t, 'esri'); if (job !== mapJob) return; if (src.near && !Maps.sharp(t)) return show(r.canvas, m.key); show(r.canvas, 'esri'); wait(); loadScenery(); } catch { if (job !== mapJob) return; }
     try {
-      let c;
+      let c, last = 0;
       if (m.url) { const i = new Image(); i.src = m.url; await i.decode(); c = squared(i, t); }
       else {
-        const r = await Maps.basemap(t, m.key); if (job !== mapJob) return; c = r.canvas;
+        const r = await Maps.basemap(t, m.key, undefined, src.near && ((v, part) => {
+          if (job !== mapJob) throw new Error('abgebrochen');
+          $('credit').lastChild.data = ` Scharfes Bild lädt: ${Math.round(v * 100)} %`;
+          if (performance.now() - last > 2000 && v > 0.02) { last = performance.now(); mapImg = part; if (shown !== m.key) { shown = m.key; detail = null; } texture(); tone(); paint(); } // Zwischenstand zeigen
+        }), src.near && mapImg); if (job !== mapJob) return; c = r.canvas;
         if (r.failed) note('Einige Kartenkacheln fehlen. Wähle das Kartenbild erneut, um sie nachzuladen.'); else if (src.embed) { m.url = c.toDataURL('image/jpeg', 0.85); savedTerrain = null; save(); }
       }
-      if (job === mapJob) show(c, m.key);
+      sharpening = false; if (job === mapJob) show(c, m.key);
     } catch (e) {
-      if (job !== mapJob) return; credit();
-      if (src.wms) { $('base').value = shown || ''; return note(`${src.name} antwortet gerade nicht.${shown ? ` Du siehst ${Maps.BASE[shown].name}.` : ''}`); }
+      if (job !== mapJob) return; sharpening = false; credit();
+      if (src.wms || src.near) { $('base').value = shown || ''; return note(`${src.name} antwortet gerade nicht.${shown ? ` Du siehst ${Maps.BASE[shown].name}.` : ''}`); }
       note(m.key === 'osm' && location.protocol === 'file:' ? 'OpenStreetMap liefert keine Karten an direkt geöffnete Dateien. Wähle ein anderes Kartenbild oder starte den Planer über einen Server (siehe README).' : `Das Kartenbild konnte nicht geladen werden. ${/keine Karte/.test(e.message) ? e.message : 'Das Gelände ist trotzdem da.'}`);
     }
   }
+  // Bildaufbereitung und Hintergrund passend zum gezeigten Kartenbild
+  function tone() {
+    if (!glv) return; const t = P.terrain, sat = !!(shown && Maps.BASE[shown].sat), whole = shown !== 'esri20' || Maps.sharp(t), gm = sat ? (whole ? Maps.BASE[shown].gamma : 0.8) : 0;
+    glv.setLook(gm, 0.8); glv.setBackdrop(sat && scenery && scenery.of === t ? scenery : null, t);
+  }
+  // Waldboden: Laserhöhen ohne Bäume. Helligkeit aus Licht von vier Seiten, Farbe aus der Lage zur Umgebung (Rücken hell, Mulden und Gräben blau).
+  function forestFloor(t) {
+    const { nx, ny, cell, z } = t, r = Math.max(2, Math.round(8 / cell)), sum = new Float64Array((nx + 1) * (ny + 1)), z0 = z[0];
+    for (let j = 0; j < ny; j++) { let a = 0; for (let i = 0; i < nx; i++) { a += z[j * nx + i] - z0; sum[(j + 1) * (nx + 1) + i + 1] = sum[j * (nx + 1) + i + 1] + a; } }
+    const c = el('canvas', { width: nx, height: ny }), g = c.getContext('2d'), im = g.createImageData(nx, ny), at = (i, j) => z[T.clamp(j, 0, ny - 1) * nx + T.clamp(i, 0, nx - 1)];
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const dx = (at(i + 1, j) - at(i - 1, j)) / (2 * cell), dy = (at(i, j + 1) - at(i, j - 1)) / (2 * cell), n = Math.hypot(dx, dy, 1), li = (x, y) => Math.max(0, (-dx * x - dy * y + 0.7) / n / 1.22);
+      const L = 0.5 * li(-0.7, 0.7) + 0.2 * li(0.7, 0.7) + 0.2 * li(-0.7, -0.7) + 0.1 * li(0.7, -0.7);
+      const x0 = Math.max(0, i - r), x1 = Math.min(nx, i + r + 1), y0 = Math.max(0, j - r), y1 = Math.min(ny, j + r + 1), m = (sum[y1 * (nx + 1) + x1] - sum[y0 * (nx + 1) + x1] - sum[y1 * (nx + 1) + x0] + sum[y0 * (nx + 1) + x0]) / ((x1 - x0) * (y1 - y0)) + z0;
+      const q = T.clamp((z[j * nx + i] - m) / 0.8, -1, 1), b = 60 + 235 * L, k = ((ny - 1 - j) * nx + i) * 4;
+      im.data[k] = b * (0.98 + (q > 0 ? 0.1 * q : 0.3 * q)); im.data[k + 1] = b * (0.95 + (q > 0 ? 0.07 * q : 0.17 * q)); im.data[k + 2] = b * (0.88 - (q > 0 ? 0.08 * q : 0.03 * q)); im.data[k + 3] = 255;
+    }
+    g.putImageData(im, 0, 0); const o = el('canvas', { width: Maps.px(t), height: Maps.px(t) }), h = o.getContext('2d'); h.imageSmoothingQuality = 'high'; h.drawImage(c, 0, 0, o.width, o.height); return o;
+  }
+
+  // Nahbild in höchster Schärfe rund um die Stelle, die gerade zu sehen ist
+  let sharpening = false; // solange das scharfe Bild lädt, kein Nahbild darüberlegen
+  let detail = null, detailTimer = 0, detailTry = '';
+  function placeDetail() { const t = P.terrain, W = (t.nx - 1) * t.cell, H = (t.ny - 1) * t.cell, d = detail; if (glv) glv.setDetail(d.canvas, d.x / W, 1 - (d.y + d.size) / H, d.size / W, d.size / H); }
+  function wantDetail() { clearTimeout(detailTimer); detailTimer = setTimeout(loadDetail, 450); }
+  async function loadDetail() {
+    const t = P.terrain, key = shown; if (!key || !Maps.BASE[key].sat || t.overview || stash || sharpening || (view === 'gl' ? !glv || glv.cam.dist > 1100 : cam.k < 0.7)) return;
+    const whole = Maps.sharp(t), size = key === 'esri20' ? (whole ? (Maps.phone ? 200 : 360) : (Maps.phone ? 500 : 900)) : Maps.phone ? 350 : 700, W = (t.nx - 1) * t.cell, H = (t.ny - 1) * t.cell; if (W < size || H < size) return;
+    let c = view === 'gl' ? glv.center() : [cam.x, cam.y];
+    if (pov && D) c = xyAt(cursor ?? 0);
+    if (D) { const xs = P.points.map(p => p.x), ys = P.points.map(p => p.y), a = Math.min(...xs), b = Math.max(...xs), e = Math.min(...ys), f = Math.max(...ys); if (b - a < size * 0.8 && f - e < size * 0.8 && Math.hypot((a + b) / 2 - c[0], (e + f) / 2 - c[1]) < size * 0.5) c = [(a + b) / 2, (e + f) / 2]; }
+    const x = T.clamp(c[0] - size / 2, 0, W - size), y = T.clamp(c[1] - size / 2, 0, H - size);
+    if (detail && detail.of === t && detail.key === key && Math.hypot(detail.x - x, detail.y - y) < size * 0.2) return;
+    const id = [key, Math.round(x / 50), Math.round(y / 50), t.x0, t.y0].join(); if (id === detailTry) return; detailTry = id;
+    try {
+      const r = await Maps.basemap({ nx: 2, ny: 2, cell: size, x0: t.x0 + x, y0: t.y0 + y, zone: t.zone }, key, Maps.phone ? 2048 : 4096);
+      if (P.terrain !== t || shown !== key || detailTry !== id) return; detail = { of: t, key, x, y, size, canvas: r.canvas }; placeDetail(); draw();
+    } catch { /* dann bleibt das normale Bild */ }
+  }
+
   // Umgebung bis zum Horizont, nur als Kulisse. Wird nicht gespeichert.
-  let scenery = null;
+  let scenery = null, sceneryFor = null;
   async function loadScenery() {
-    const t = P.terrain; if (scenery && scenery.of === t) return; scenery = null; if (glv) glv.setBackdrop(null);
+    const t = P.terrain; if (sceneryFor === t) return; sceneryFor = t; scenery = null; if (glv) glv.setBackdrop(null);
     if (nonlocal || !t.zone || t.demo || t.overview || !t.online) return;
     const e = t.x0 % 1e6 + (t.nx - 1) * t.cell / 2, n = t.y0 + (t.ny - 1) * t.cell / 2, R = 7000;
     try {
       const f = { nx: 281, ny: 281, cell: 50, x0: Math.floor(e - R), y0: Math.floor(n - R), zone: t.zone }, b = await Maps.terrain(f), r = await Maps.basemap(b, 'esri');
-      if (P.terrain !== t) return; scenery = { of: t, terrain: b, canvas: r.canvas }; if (glv) glv.setBackdrop(scenery, t); paint();
+      if (P.terrain !== t) return; // Ruhiger Hintergrund: ein Farbton, wenig Kontrast. Verdeckt auch, dass die groben Bilder aus vielen Aufnahmen bestehen.
+      const g = r.canvas.getContext('2d'), side = r.canvas.width; g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'color'; g.globalAlpha = 0.85; g.fillStyle = '#66755a'; g.fillRect(0, 0, side, side); g.globalCompositeOperation = 'source-over'; g.globalAlpha = 0.5; g.fillStyle = '#5f6e55'; g.fillRect(0, 0, side, side); g.globalAlpha = 1;
+      scenery = { of: t, terrain: b, canvas: r.canvas }; if (glv) glv.setBackdrop(scenery, t); tone(); paint();
     } catch { /* dann ohne Kulisse */ }
   }
   function credit() {
-    const t = P.terrain, a = [t.online, shown && Maps.BASE[shown]].filter(Boolean);
+    const t = P.terrain, a = [t.online, shown && Maps.BASE[shown].credit && Maps.BASE[shown]].filter(Boolean);
     $('credit').replaceChildren(...a.flatMap((c, i) => [i ? ', ' : '', el('a', { href: c.link, target: '_blank', rel: 'noopener', textContent: c.credit })])); $('credit').hidden = !a.length;
   }
-  const firstMap = t => ({ key: Maps.covers('nrwdop', t) ? 'nrwdop' : 'esri' });
+  const firstMap = () => ({ key: 'esri20' });
   // Oberfläche für 3D: Kartenbild oder Relieffarbe mit Höhenlinien, auf Wunsch mit Wasserläufen
   function texture() {
     glDirty = true; if (!glv) return;
@@ -178,10 +224,10 @@
     g.setTransform(N / W, 0, 0, -N / H, 0, N);
     if (!mapImg) { g.lineWidth = 1.2 / k; g.strokeStyle = '#5a402c88'; g.stroke(contour); }
     if (w) { g.lineCap = 'round'; g.strokeStyle = '#0a5fb4'; g.lineWidth = Math.min(3 / k, 1.5); g.stroke(w.small); g.lineWidth = Math.min(6 / k, 3); g.stroke(w.big); }
-    glv.setMap(c);
+    glv.setMap(c); if (detail) placeDetail(); else glv.setDetail(null);
   }
   const nonlocal = !!window.claude || /(^|\.)claude/.test(location.hostname); // dort sind Abrufe fremder Server gesperrt
-  $('base').append(el('option', { value: '', textContent: 'Nur Relief' }), ...Object.entries(Maps.BASE).map(([k, b]) => el('option', { value: k, textContent: b.name })));
+  $('base').append(...Object.entries(Maps.BASE).map(([k, b]) => el('option', { value: k, textContent: b.name })), el('option', { value: '', textContent: 'Nur Relief' }));
   $('base').onchange = e => { P.terrain.map = e.target.value ? { key: e.target.value, chosen: true } : null; savedTerrain = null; save(); loadMap(); };
   $('place').hidden = $('onlineRow').hidden = nonlocal; $('base').parentElement.hidden = nonlocal; $('offlineInfo').hidden = !nonlocal;
   // ---------- Übersicht: Umkreis von 20 km in 3D, Tippen lädt das feine Gelände ----------
@@ -246,7 +292,7 @@
   function draw() {
     const pos = rideT != null && S ? at(rideT) : null;
     if (view === 'map') drawMap(pos); else draw3d(pos);
-    drawChart(pos); drawTags(); drawCross(pos);
+    drawChart(pos); drawTags(); drawCross(pos); if (!pos) wantDetail();
     $('speed').hidden = !pos; if (pos) $('speed').textContent = kmh(pos.v);
     $('hint').textContent = stash ? 'Tippe auf eine Stelle, um dort das feine Gelände zu laden. Ziehen dreht, zwei Finger zoomen und verschieben.' : pos ? `Station ${num(pos.s, 0)} m${pos.air ? ', in der Luft' : ''}` : view === 'gl' && pov ? 'Tippe ins Höhenprofil, um die Stelle zu wechseln' : view === 'gl' && mode === 'move' ? 'Ziehen dreht, zwei Finger oder rechte Maustaste verschiebt, Mausrad zoomt. Punkte lassen sich ziehen.'
       : { move: 'Punkte ziehen, Karte verschieben, mit Mausrad oder zwei Fingern zoomen', draw: P.points.length ? 'Tippe ins Gelände, um die Linie zu verlängern' : 'Tippe ins Gelände, um den Startpunkt oben zu setzen', add: 'Tippe auf die Linie, um einen Punkt einzufügen', del: 'Tippe auf einen Punkt, um ihn zu löschen' }[mode];
@@ -254,10 +300,11 @@
   function drawMap(pos) {
     const g = fitCanvas($('map')), t = P.terrain, c = t.cell * relief.q, [x, y] = toScr(-c / 2, (relief.height - 0.5) * c), k = cam.k;
     g.imageSmoothingEnabled = true;
-    if (mapImg) { const [a, b] = toScr(0, (t.ny - 1) * t.cell); g.imageSmoothingQuality = 'high'; g.drawImage(mapImg, a, b, (t.nx - 1) * t.cell * k, (t.ny - 1) * t.cell * k); g.globalAlpha = 0.35; g.globalCompositeOperation = 'multiply'; }
-    g.drawImage(relief, x, y, relief.width * c * k, relief.height * c * k); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+    if (mapImg) { const [a, b] = toScr(0, (t.ny - 1) * t.cell); g.imageSmoothingQuality = 'high'; g.drawImage(mapImg, a, b, (t.nx - 1) * t.cell * k, (t.ny - 1) * t.cell * k); }
+    if (detail && detail.of === t) { const [a, b] = toScr(detail.x, detail.y + detail.size); g.drawImage(detail.canvas, a, b, detail.size * k, detail.size * k); }
+    if (!mapImg) g.drawImage(relief, x, y, relief.width * c * k, relief.height * c * k);
     if (waterOn && flow()) { const w = flow(), [a, b] = toScr(-w.cell / 2, (w.ny - 0.5) * w.cell); g.drawImage(w.risk, a, b, w.nx * w.cell * k, w.ny * w.cell * k); }
-    g.save(); const [ox, oy] = toScr(0, 0); g.translate(ox, oy); g.scale(k, -k); g.lineWidth = 0.8 / k; g.strokeStyle = '#6b4a3388'; g.stroke(contour);
+    g.save(); const [ox, oy] = toScr(0, 0); g.translate(ox, oy); g.scale(k, -k); g.lineWidth = 0.8 / k; g.strokeStyle = shown && Maps.BASE[shown].sat ? '#ffffff55' : '#6b4a3388'; g.stroke(contour);
     if (waterOn && flow()) { const w = flow(); g.lineCap = 'round'; g.strokeStyle = '#0a5fb4'; g.lineWidth = Math.min(1.8 / k, 1.5); g.stroke(w.small); g.lineWidth = 3.5 / k; g.stroke(w.big); }
     g.restore();
     if (SEC && D) footprint(g);
@@ -273,7 +320,7 @@
     if (s != null && D) { const [a, b] = toScr(...xyAt(s)); g.beginPath(); g.arc(a, b, pos ? 10 : 7, 0, 7); g.fillStyle = '#d4006a'; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 3; g.stroke(); }
     // Maßstab
     const W = $('view').clientWidth, m = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].find(q => q * k > 60) || 2000;
-    g.fillStyle = '#231b16'; g.fillRect(W - 16 - m * k, 26, m * k, 3); g.font = '13px system-ui'; g.textAlign = 'right'; g.fillText(`${m} m, Höhenlinien alle ${num(contourStep, contourStep < 1 ? 1 : 0)} m`, W - 16, 20);
+    g.fillStyle = '#231b16'; const y0 = innerWidth > 900 ? 70 : 20; g.fillRect(W - 16 - m * k, y0 + 6, m * k, 3); g.font = '13px system-ui'; g.textAlign = 'right'; g.fillText(`${m} m, Höhenlinien alle ${num(contourStep, contourStep < 1 ? 1 : 0)} m`, W - 16, y0);
   }
   // Baufläche: wie weit Auftrag (grün) und Abtrag (rot) neben die Strecke reichen
   function footprint(g) {
@@ -300,7 +347,7 @@
   function draw3d(pos) {
     const c = $('gl'), r = Math.min(2, devicePixelRatio || 1), w = Math.round(c.clientWidth * r), h = Math.round(c.clientHeight * r);
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-    if (!glv) { glv = View3D.create(c); if (glv) { texture(); if (scenery && scenery.of === P.terrain) glv.setBackdrop(scenery, P.terrain); } }
+    if (!glv) { glv = View3D.create(c); if (glv) { texture(); if (scenery && scenery.of === P.terrain) glv.setBackdrop(scenery, P.terrain); tone(); } }
     if (!glv) { note('3D ist in diesem Browser nicht verfügbar (WebGL fehlt).'); setView('map'); return; }
     const busy = drag && drag.point >= 0 && drag.moved; // beim Ziehen nur die Linie als Vorschau zeichnen
     if (glDirty && !busy && (SEC || !D)) { glv.setScene(P.terrain, D, SEC, S ? S.jumps : [], speedRgb, S, !glFresh); if (glFresh && D) { const h = covered(); glv.cam.dist *= 1 + 1.8 * h / $('view').clientHeight; glv.pan(0, -h / 2 / Math.sin(glv.cam.pitch)); } glDirty = glFresh = false; }
@@ -570,7 +617,7 @@
       if (use) t.zone = zone;
       let failed = '';
       if (online) {
-        note('Gelände wird geladen …'); const m = k => res.line.map(p => p[k]), span = k => Math.max(...m(k)) - Math.min(...m(k)), pad = 400, px = Math.max(pad, 600 - span('x') / 2), py = Math.max(pad, 600 - span('y') / 2);
+        note('Gelände wird geladen …'); const m = k => res.line.map(p => p[k]), span = k => Math.max(...m(k)) - Math.min(...m(k)), pad = 300, px = Math.max(pad, 550 - span('x') / 2), py = Math.max(pad, 550 - span('y') / 2);
         try { t = await Maps.terrain(Maps.frame(o.x + Math.min(...m('x')) - px, o.y + Math.min(...m('y')) - py, o.x + Math.max(...m('x')) + px, o.y + Math.max(...m('y')) + py, zone)); t.map = firstMap(t); const dx = o.x - t.x0, dy = o.y - t.y0; mv = p => ({ ...p, x: p.x + dx, y: p.y + dy }); } catch (e) { failed = e.message + ' Die Höhen kommen deshalb grob aus dem GPS. '; }
       }
       if (!use && (!online || failed)) { t = Gpx.terrainFromLine(res.line, o.x, o.y); const sh = t.shift; mv = p => ({ ...p, x: p.x - sh.x, y: p.y - sh.y }); t.zone = zone; }

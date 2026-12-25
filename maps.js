@@ -8,8 +8,11 @@
   ];
   const NRW = { zone: 32, box: [280000, 5577000, 532000, 5821000], link: 'https://www.bezreg-koeln.nrw.de/geobasis-nrw', credit: '© Geobasis NRW' };
   const BASE = {
-    esri: { name: 'Satellit weltweit (Esri)', max: 18, tiles: 100, url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`, link: 'https://goto.arcgisonline.com/maps/World_Imagery', credit: 'Bild: Esri, Maxar, Earthstar Geographics' },
-    nrwdop: { ...NRW, name: 'Luftbild NRW', wms: 'https://www.wms.nrw.de/geobasis/wms_nw_dop', layer: 'nw_dop_rgb', format: 'image/jpeg' },
+    // Stufe 20 ist im Waldgebiet eine eigene, einheitliche und viel schärfere Aufnahme als alles darunter
+    esri20: { near: 'esri', sat: true, gamma: 0.95, min: 20, max: 20, name: 'Luftbild scharf (Sommer, belaubt)' },
+    esri: { name: 'Satellit (Winter, gröber)', sat: true, gamma: 0.72, max: 19, tiles: 100, url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`, link: 'https://goto.arcgisonline.com/maps/World_Imagery', credit: 'Bild: Esri, Maxar, Earthstar Geographics' },
+    laser: { name: 'Waldboden aus Laserdaten', local: true },
+    nrwdop: { ...NRW, sat: true, gamma: 0.95, name: 'Luftbild NRW', wms: 'https://www.wms.nrw.de/geobasis/wms_nw_dop', layer: 'nw_dop_rgb', format: 'image/jpeg' },
     nrwdtk: { ...NRW, name: 'Topografische Karte NRW', wms: 'https://www.wms.nrw.de/geobasis/wms_nw_dtk10', layer: 'nw_dtk10_col', format: 'image/png' },
     osm: { name: 'OpenStreetMap', max: 19, url: (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`, link: 'https://www.openstreetmap.org/copyright', credit: '© OpenStreetMap-Mitwirkende' },
     bkg: { name: 'basemap.de (nur Deutschland)', max: 17, embed: true, url: (z, x, y) => `https://sgx.geodatenzentrum.de/wmts_basemapde/tile/1.0.0/de_basemapde_web_raster_farbe/default/GLOBAL_WEBMERCATOR/${z}/${y}/${x}.png`, link: 'https://basemap.de', credit: '© basemap.de / BKG' },
@@ -18,6 +21,8 @@
   // Handys bekommen kleinere Raster und Bilder, damit der Speicher reicht
   const phone = typeof navigator !== 'undefined' && /Android|iPhone|iPad|Mobile/.test(navigator.userAgent || '');
   const px = t => !phone && Math.max(t.nx, t.ny) * t.cell > 1000 ? 4096 : 2048;
+
+  Object.assign(BASE.esri20, { url: BASE.esri.url, link: BASE.esri.link, credit: BASE.esri.credit });
 
   // Web-Mercator, normiert auf 0..1
   const merc = p => { const s = Math.sin(p.lat * Math.PI / 180); return { x: p.lon / 360 + 0.5, y: 0.5 - Math.atanh(s) / (2 * Math.PI) }; };
@@ -35,8 +40,8 @@
   const covers = (key, t) => { const s = BASE[key], e = t.x0 % 1e6; return !!s && (!s.box || (t.zone === s.zone && e >= s.box[0] && t.y0 >= s.box[1] && e + (t.nx - 1) * t.cell <= s.box[2] && t.y0 + (t.ny - 1) * t.cell <= s.box[3])); };
   // WMS liefert den Ausschnitt direkt in UTM, passend zum Raster
   const wmsUrl = (s, t, size) => { const e = t.x0 % 1e6; return `${s.wms}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=${s.layer}&STYLES=&CRS=EPSG:${25800 + s.zone}&BBOX=${e},${t.y0},${e + (t.nx - 1) * t.cell},${t.y0 + (t.ny - 1) * t.cell}&WIDTH=${size}&HEIGHT=${size}&FORMAT=${s.format}`; };
-  async function wms(t, src) {
-    const C = px(t), c = Object.assign(document.createElement('canvas'), { width: C, height: C }), g = c.getContext('2d'), url = wmsUrl(src, t, C);
+  async function wms(t, src, C) {
+    const c = Object.assign(document.createElement('canvas'), { width: C, height: C }), g = c.getContext('2d'), url = wmsUrl(src, t, C);
     const r = await fetch(url, { signal: AbortSignal.timeout(20000) }); if (!r.ok || !/^image\//.test(r.headers.get('content-type') || '')) throw new Error('kein Bild');
     g.drawImage(await createImageBitmap(await r.blob()), 0, 0, C, C); return { canvas: c, failed: 0 };
   }
@@ -98,22 +103,26 @@
   }
 
   // Kartenbild passend zum Raster, Kantenlänge Zweierpotenz (für die 3D-Textur)
-  async function basemap(t, key) {
-    const src = BASE[key]; if (src.wms) return wms(t, src);
+  // So viele Kacheln der schärfsten Stufe lädt der Planer höchstens (PC: rund 1,2 km Kantenlänge)
+  const MOST = phone ? 900 : 2800, sharp = t => tilesIn(warp(t).box, 20).length <= MOST;
+  async function basemap(t, key, C = px(t), progress, base) { // base: Bild, das bis zum Eintreffen der Kacheln zu sehen ist
+    const src = BASE[key]; if (src.wms) return wms(t, src, C);
     const w = warp(t); let z = src.max;
-    const C = px(t), most = src.tiles ? src.tiles * (C > 2048 ? 3 : 1) : 30;
+    const most = src.min ? MOST : src.tiles ? src.tiles * (C > 2048 ? 3 : 1) : 30;
     while (tilesIn(w.box, z).length > most) z--;
+    if (z < src.min) throw new Error('Ausschnitt zu groß');
     const n = 2 ** z * 256, c = Object.assign(document.createElement('canvas'), { width: C, height: C }), g = c.getContext('2d');
     // Affine Abbildung Kachelpixel -> Bild aus drei Ecken (Nordwest, Nordost, Südwest)
     const o = w.f(0, w.H), a = w.f(w.W, w.H), b = w.f(0, 0), ax = (a.x - o.x) * n, ay = (a.y - o.y) * n, bx = (b.x - o.x) * n, by = (b.y - o.y) * n, det = (ax * by - bx * ay) / C;
-    g.fillStyle = '#ddd'; g.fillRect(0, 0, C, C); g.setTransform(by / det, -ay / det, -bx / det, ax / det, 0, 0);
+    g.fillStyle = '#ddd'; g.fillRect(0, 0, C, C); if (base) g.drawImage(base, 0, 0, C, C); g.setTransform(by / det, -ay / det, -bx / det, ax / det, 0, 0);
     let got = 0, failed = 0;
-    const todo = tilesIn(w.box, z);
+    const todo = tilesIn(w.box, z), all = todo.length, mx = (w.box[0] + w.box[2]) / 2 * 2 ** z - 0.5, my = (w.box[1] + w.box[3]) / 2 * 2 ** z - 0.5, far = q => (q[1] - mx) ** 2 + (q[2] - my) ** 2;
+    todo.sort((a, b) => far(b) - far(a)); // Mitte zuerst
     // Wenige Abrufe zugleich, zwei Wiederholungen: Einzelne Ausfälle sollen nicht die ganze Karte kosten
-    await Promise.all([...Array(src.tiles ? 10 : 4)].map(async () => {
-      for (let q; (q = todo.pop());) for (let a = 0; ; a++) try {
+    await Promise.all([...Array(src.min ? 24 : src.tiles ? 10 : 4)].map(async () => {
+      for (let q; (q = todo.pop());) for (let a = (progress && progress(1 - todo.length / all, c), 0); ; a++) try {
         const b2 = await image(src.url(...q)); if (b2) { got++; g.drawImage(b2, q[1] * 256 - o.x * n, q[2] * 256 - o.y * n, 256.5, 256.5); } break;
-      } catch { if (a === 2) { failed++; break; } await new Promise(r => setTimeout(r, 400 * (a + 1))); }
+      } catch (e) { if (e.message === 'abgebrochen') throw e; if (failed > 20 && !got) throw new Error('Kartenserver nicht erreichbar.'); if (a === 2 || (failed > 8 && !got)) { failed++; break; } await new Promise(r => setTimeout(r, 400 * (a + 1))); }
     }));
     if (!got) throw new Error(failed ? 'Kartenserver nicht erreichbar.' : 'Für diese Gegend gibt es hier keine Karte.');
     return { canvas: c, failed };
@@ -128,6 +137,6 @@
     if (!r.length) throw new Error('Ort nicht gefunden.');
     return r.map(q => ({ lat: +q.lat, lon: +q.lon, name: String(q.display_name) }));
   }
-  root.Maps = { HEIGHTS, BASE, merc, warp, tilesIn, covers, wmsUrl, px, frame, fillHeights, terrain, basemap, find };
+  root.Maps = { HEIGHTS, BASE, merc, warp, tilesIn, covers, wmsUrl, px, frame, fillHeights, terrain, basemap, find, phone, sharp };
   if (typeof module !== 'undefined') module.exports = root.Maps;
 })(typeof window !== 'undefined' ? window : globalThis);
