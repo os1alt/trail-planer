@@ -8,6 +8,7 @@
   ];
   const NRW = { zone: 32, box: [280000, 5577000, 532000, 5821000], link: 'https://www.bezreg-koeln.nrw.de/geobasis-nrw', credit: '© Geobasis NRW' };
   const BASE = {
+    esri: { name: 'Satellit weltweit (Esri)', max: 18, tiles: 100, url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`, link: 'https://goto.arcgisonline.com/maps/World_Imagery', credit: 'Bild: Esri, Maxar, Earthstar Geographics' },
     nrwdop: { ...NRW, name: 'Luftbild NRW', wms: 'https://www.wms.nrw.de/geobasis/wms_nw_dop', layer: 'nw_dop_rgb', format: 'image/jpeg' },
     nrwdtk: { ...NRW, name: 'Topografische Karte NRW', wms: 'https://www.wms.nrw.de/geobasis/wms_nw_dtk10', layer: 'nw_dtk10_col', format: 'image/png' },
     osm: { name: 'OpenStreetMap', max: 19, url: (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`, link: 'https://www.openstreetmap.org/copyright', credit: '© OpenStreetMap-Mitwirkende' },
@@ -32,15 +33,8 @@
   const wmsUrl = (s, t, size) => { const e = t.x0 % 1e6; return `${s.wms}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=${s.layer}&STYLES=&CRS=EPSG:${25800 + s.zone}&BBOX=${e},${t.y0},${e + (t.nx - 1) * t.cell},${t.y0 + (t.ny - 1) * t.cell}&WIDTH=${size}&HEIGHT=${size}&FORMAT=${s.format}`; };
   async function wms(t, src) {
     const c = Object.assign(document.createElement('canvas'), { width: 2048, height: 2048 }), g = c.getContext('2d'), url = wmsUrl(src, t, 2048);
-    try {
-      const r = await fetch(url, { signal: AbortSignal.timeout(25000) }); if (!r.ok || !/^image\//.test(r.headers.get('content-type') || '')) throw new Error('kein Bild');
-      g.drawImage(await createImageBitmap(await r.blob()), 0, 0, 2048, 2048); return { canvas: c, failed: 0 };
-    } catch {
-      // Manche Server erlauben nur das Anzeigen, nicht das Weiterverarbeiten. Dann geht das Bild auf der 2D-Karte, aber nicht in 3D.
-      const i = new Image(); i.src = url;
-      await Promise.race([i.decode(), new Promise((_, no) => setTimeout(() => no(new Error('Zeitüberschreitung')), 25000))]);
-      g.drawImage(i, 0, 0, 2048, 2048); return { canvas: c, failed: 0, flat: true };
-    }
+    const r = await fetch(url, { signal: AbortSignal.timeout(20000) }); if (!r.ok || !/^image\//.test(r.headers.get('content-type') || '')) throw new Error('kein Bild');
+    g.drawImage(await createImageBitmap(await r.blob()), 0, 0, 2048, 2048); return { canvas: c, failed: 0 };
   }
 
   async function image(url) { // null = Kachel gibt es nicht
@@ -98,15 +92,15 @@
   async function basemap(t, key) {
     const src = BASE[key]; if (src.wms) return wms(t, src);
     const w = warp(t); let z = src.max;
-    while (tilesIn(w.box, z).length > 30) z--;
+    while (tilesIn(w.box, z).length > (src.tiles || 30)) z--;
     const n = 2 ** z * 256, C = 2048, c = Object.assign(document.createElement('canvas'), { width: C, height: C }), g = c.getContext('2d');
     // Affine Abbildung Kachelpixel -> Bild aus drei Ecken (Nordwest, Nordost, Südwest)
     const o = w.f(0, w.H), a = w.f(w.W, w.H), b = w.f(0, 0), ax = (a.x - o.x) * n, ay = (a.y - o.y) * n, bx = (b.x - o.x) * n, by = (b.y - o.y) * n, det = (ax * by - bx * ay) / C;
     g.fillStyle = '#ddd'; g.fillRect(0, 0, C, C); g.setTransform(by / det, -ay / det, -bx / det, ax / det, 0, 0);
     let got = 0, failed = 0;
     const todo = tilesIn(w.box, z);
-    // Höchstens vier Abrufe zugleich, zwei Wiederholungen: Einzelne Ausfälle sollen nicht die ganze Karte kosten
-    await Promise.all([0, 1, 2, 3].map(async () => {
+    // Wenige Abrufe zugleich, zwei Wiederholungen: Einzelne Ausfälle sollen nicht die ganze Karte kosten
+    await Promise.all([...Array(src.tiles ? 10 : 4)].map(async () => {
       for (let q; (q = todo.pop());) for (let a = 0; ; a++) try {
         const b2 = await image(src.url(...q)); if (b2) { got++; g.drawImage(b2, q[1] * 256 - o.x * n, q[2] * 256 - o.y * n, 256.5, 256.5); } break;
       } catch { if (a === 2) { failed++; break; } await new Promise(r => setTimeout(r, 400 * (a + 1))); }

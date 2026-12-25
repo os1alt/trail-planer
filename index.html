@@ -32,6 +32,7 @@
       <div id="place"><label for="q">Oder Gegend laden: Ort oder Koordinaten</label><div class="row"><input id="q" type="search" placeholder="50.123, 9.456" autocomplete="off"><select id="size" aria-label="Kantenlänge"><option value="400">400 m</option><option value="800" selected>800 m</option><option value="1500">1,5 km</option></select><button id="go" type="button">Laden</button><button id="around" type="button">Umkreis 20 km</button></div></div>
       <div id="hits"></div>
       <label class="pick" for="base">Kartenbild <select id="base"></select></label>
+      <div id="nrw" hidden><p>NRW-Luftbild erscheint nicht von allein? Öffne es, speichere das Bild und lade es hier. Es passt genau zum aktuellen Gelände.</p><div class="row"><a id="nrwOpen" class="btn" target="_blank" rel="noopener">1. NRW-Luftbild öffnen</a><label class="btn">2. Gespeichertes Bild laden<input id="fImg" type="file" accept="image/*"></label></div></div>
       <p id="offlineInfo" hidden>In dieser Ansicht sind Online-Karten gesperrt. GPX-Fahrten bekommen hier nur grobe GPS-Höhen. Für Karte und genaues Gelände: Strecke am PC in der lokalen Version laden, dort die Projektdatei sichern und sie hier unter „Speichern und Export“ öffnen.</p>
       <p id="terrainInfo"></p>
       <div id="calib" hidden><button id="calibrate">Reibung an GPS-Tempo anpassen</button></div>

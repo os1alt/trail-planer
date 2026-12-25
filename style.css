@@ -78,3 +78,4 @@ body>*{display:none!important}body>#report{display:block!important}
 }
 .overview :is(#modes,#water,#pov,#play){display:none}
 @media screen and (max-width:900px){.tools{flex-wrap:nowrap;overflow-x:auto;padding:8px}.tools>*,.tools button{flex:none}.tools .seg{flex-wrap:nowrap}#play{order:-1}#view{height:60vh}}
+#nrw{margin-top:12px}a.btn{text-decoration:none}

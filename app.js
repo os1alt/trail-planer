@@ -54,7 +54,7 @@
     try {
       const st = d.transaction('kv').objectStore('kv'), get = k => new Promise((ok, no) => { const r = st.get(k); r.onsuccess = () => ok(r.result); r.onerror = no; });
       const [terrain, p] = await Promise.all([get('terrain'), get('project')]);
-      if (terrain && p) { savedTerrain = terrain; return { ...p, terrain }; }
+      if (terrain && p) { savedTerrain = terrain; if (terrain.map && !terrain.map.chosen && /^(osm|bkg)$/.test(terrain.map.key)) terrain.map = firstMap(terrain); /* früherer Standard war die Straßenkarte */ return { ...p, terrain }; }
     } catch { /* Beispiel laden */ }
     return null;
   }
@@ -127,44 +127,49 @@
     requestAnimationFrame(fitView);
   }
   // ---------- Online-Karten ----------
-  let mapImg = null, mapFlat = false, mapJob = 0;
+  let mapImg = null, shown = null, mapJob = 0; // shown: Quelle des sichtbaren Bildes
   // Das Kartenbild hängt am Gelände (t.map), damit es bei „Rückgängig“ zum Gelände passt
   async function loadMap() {
-    const t = P.terrain, job = ++mapJob, m = t.map; mapImg = null; mapFlat = false; glDirty = true; credit(); $('base').value = m ? m.key : ''; $('base').disabled = !t.zone || !!t.demo;
+    const t = P.terrain, job = ++mapJob, m = t.map; mapImg = shown = null; glDirty = true; credit(); $('base').value = m ? m.key : ''; $('base').disabled = !t.zone || !!t.demo;
     for (const o of $('base').options) o.disabled = !!o.value && !Maps.covers(o.value, t);
     texture(); paint(); if (!m) return;
-    $('credit').hidden = false; $('credit').append(' Kartenbild lädt …');
+    const show = (c, key) => { mapImg = c; shown = key; texture(); credit(); paint(); }, wait = () => { $('credit').hidden = false; $('credit').append(' Kartenbild lädt …'); };
+    const src = Maps.BASE[m.key]; wait();
+    // Landesdienste antworten manchmal langsam oder gar nicht: Satellitenbild sofort zeigen, danach ersetzen
+    if (src.wms && !m.url) try { const r = await Maps.basemap(t, 'esri'); if (job !== mapJob) return; show(r.canvas, 'esri'); wait(); } catch { if (job !== mapJob) return; }
     try {
       let c;
       if (m.url) { const i = new Image(); i.src = m.url; await i.decode(); c = el('canvas', { width: 2048, height: 2048 }); c.getContext('2d').drawImage(i, 0, 0, 2048, 2048); }
-      else { const r = await Maps.basemap(t, m.key); c = r.canvas; if (job !== mapJob) return; mapFlat = !!r.flat; if (mapFlat) note('Dieses Kartenbild erlaubt der Server nur auf der 2D-Karte. In 3D siehst du das Relief.'); if (r.failed) note('Einige Kartenkacheln fehlen. Wähle das Kartenbild erneut, um sie nachzuladen.'); else if (Maps.BASE[m.key].embed) { m.url = c.toDataURL('image/jpeg', 0.85); savedTerrain = null; save(); } }
-      if (job !== mapJob) return;
-      mapImg = c; texture(); credit(); paint();
+      else {
+        const r = await Maps.basemap(t, m.key); if (job !== mapJob) return; c = r.canvas;
+        if (r.failed) note('Einige Kartenkacheln fehlen. Wähle das Kartenbild erneut, um sie nachzuladen.'); else if (src.embed) { m.url = c.toDataURL('image/jpeg', 0.85); savedTerrain = null; save(); }
+      }
+      if (job === mapJob) show(c, m.key);
     } catch (e) {
-      if (job !== mapJob) return;
-      if (Maps.BASE[m.key].wms) { t.map = otherMap(); savedTerrain = null; save(); note(`${Maps.BASE[m.key].name} ist gerade nicht erreichbar. Stattdessen siehst du ${Maps.BASE[t.map.key].name}.`); return loadMap(); }
-      credit(); note(m.key === 'osm' && location.protocol === 'file:' ? 'OpenStreetMap liefert keine Karten an direkt geöffnete Dateien. Starte den Planer über einen lokalen Server (siehe README) oder wähle basemap.de.' : `Das Kartenbild konnte nicht geladen werden. ${/keine Karte/.test(e.message) ? e.message : 'Das Gelände ist trotzdem da.'}`);
+      if (job !== mapJob) return; credit();
+      if (src.wms) { $('base').value = shown || ''; return note(`${src.name} antwortet gerade nicht.${shown ? ` Du siehst ${Maps.BASE[shown].name}.` : ''}`); }
+      note(m.key === 'osm' && location.protocol === 'file:' ? 'OpenStreetMap liefert keine Karten an direkt geöffnete Dateien. Wähle ein anderes Kartenbild oder starte den Planer über einen Server (siehe README).' : `Das Kartenbild konnte nicht geladen werden. ${/keine Karte/.test(e.message) ? e.message : 'Das Gelände ist trotzdem da.'}`);
     }
   }
   function credit() {
-    const t = P.terrain, a = [t.online, mapImg && t.map && Maps.BASE[t.map.key]].filter(Boolean);
+    const t = P.terrain, a = [t.online, shown && Maps.BASE[shown]].filter(Boolean);
     $('credit').replaceChildren(...a.flatMap((c, i) => [i ? ', ' : '', el('a', { href: c.link, target: '_blank', rel: 'noopener', textContent: c.credit })])); $('credit').hidden = !a.length;
   }
-  const otherMap = () => ({ key: location.protocol === 'file:' ? 'bkg' : 'osm' }), firstMap = t => Maps.covers('nrwdop', t) ? { key: 'nrwdop' } : otherMap();
+  const firstMap = t => ({ key: Maps.covers('nrwdop', t) ? 'nrwdop' : 'esri' });
   // Oberfläche für 3D: Kartenbild oder Relieffarbe mit Höhenlinien, auf Wunsch mit Wasserläufen
   function texture() {
     glDirty = true; if (!glv) return;
     const t = P.terrain, W = (t.nx - 1) * t.cell, H = (t.ny - 1) * t.cell, c = el('canvas', { width: 2048, height: 2048 }), g = c.getContext('2d'), k = 2048 / Math.max(W, H);
-    if (mapImg && !mapFlat) g.drawImage(mapImg, 0, 0); else { g.fillStyle = '#8b9a62'; g.fillRect(0, 0, 2048, 2048); }
+    if (mapImg) g.drawImage(mapImg, 0, 0); else { g.fillStyle = '#8b9a62'; g.fillRect(0, 0, 2048, 2048); }
     const w = waterOn && flow(); if (w) g.drawImage(w.risk, 0, 0, 2048, 2048);
     g.setTransform(2048 / W, 0, 0, -2048 / H, 0, 2048);
-    if (!mapImg || mapFlat) { g.lineWidth = 1.2 / k; g.strokeStyle = '#5a402c88'; g.stroke(contour); }
+    if (!mapImg) { g.lineWidth = 1.2 / k; g.strokeStyle = '#5a402c88'; g.stroke(contour); }
     if (w) { g.lineCap = 'round'; g.strokeStyle = '#0a5fb4'; g.lineWidth = Math.min(3 / k, 1.5); g.stroke(w.small); g.lineWidth = Math.min(6 / k, 3); g.stroke(w.big); }
     glv.setMap(c);
   }
   const nonlocal = !!window.claude || /(^|\.)claude/.test(location.hostname); // dort sind Abrufe fremder Server gesperrt
   $('base').append(el('option', { value: '', textContent: 'Nur Relief' }), ...Object.entries(Maps.BASE).map(([k, b]) => el('option', { value: k, textContent: b.name })));
-  $('base').onchange = e => { P.terrain.map = e.target.value ? { key: e.target.value } : null; savedTerrain = null; save(); loadMap(); };
+  $('base').onchange = e => { P.terrain.map = e.target.value ? { key: e.target.value, chosen: true } : null; savedTerrain = null; save(); loadMap(); };
   $('place').hidden = $('onlineRow').hidden = nonlocal; $('base').parentElement.hidden = nonlocal; $('offlineInfo').hidden = !nonlocal;
   // ---------- Übersicht: Umkreis von 20 km in 3D, Tippen lädt das feine Gelände ----------
   const HOME = 'trail-planer-ort', home = () => { try { return JSON.parse(localStorage.getItem(HOME)); } catch { return null; } };
@@ -173,7 +178,7 @@
     $('hits').replaceChildren(); if (p.lat < 0) return note('Online-Gelände gibt es im Planer bisher nur für die Nordhalbkugel.');
     note(`Umgebung von ${p.name.split(',')[0]} wird geladen …`); const R = 20000, zone = Gpx.zoneOf(p.lon), u = Gpx.toUtm(p.lat, p.lon, zone);
     try {
-      const t = await Maps.terrain(Maps.frame(u.x - R, u.y - R, u.x + R, u.y + R, zone)); t.overview = p.name.split(',')[0].slice(0, 60); t.map = otherMap();
+      const t = await Maps.terrain(Maps.frame(u.x - R, u.y - R, u.x + R, u.y + R, zone)); t.overview = p.name.split(',')[0].slice(0, 60); t.map = { key: 'esri' };
       try { localStorage.setItem(HOME, JSON.stringify({ lat: p.lat, lon: p.lon, name: p.name })); } catch { /* dann eben ohne Merken */ }
       stash ??= snap(); clearTimeout(saveTimer); P = { ...P, name: t.overview, terrain: t, points: [], features: [], measured: [] }; sel = -1; cursor = null; waterOn = false; $('water').setAttribute('aria-pressed', false); pov = false; $('pov').setAttribute('aria-pressed', false);
       $('back').hidden = false; terrainChanged(); update(); setView('gl'); $('note').hidden = true;
@@ -369,6 +374,7 @@
     $('name').value = P.name; $('undo').disabled = !past.length; $('redo').disabled = !future.length;
     const t = P.terrain;
     $('terrainInfo').textContent = t.demo ? 'Aktuell: erfundenes Beispielgelände.' : t.overview ? `Übersicht: 20 km rund um ${t.overview}.` : t.online ? `Aktuell: ${t.online.name}, ${num((t.nx - 1) * t.cell, 0)} × ${num((t.ny - 1) * t.cell, 0)} m. ${t.online.res < 1.5 ? 'Feine Daten, meist aus amtlichen Lasermessungen.' : `Kacheln mit etwa ${num(t.online.res, 0)} m Auflösung. Für die Sprungplanung ist das zu grob.`}` : t.coarse ? 'Aktuell: grobes Gelände aus GPS-Höhen. Tempo und Erdmassen sind damit nur grobe Schätzungen.' : `Aktuell: Geländemodell mit ${num(t.cell, t.cell % 1 ? 1 : 0)}-m-Raster, ${num((t.nx - 1) * t.cell, 0)} × ${num((t.ny - 1) * t.cell, 0)} m.${t.filled ? ` ${num(t.filled, 0)} fehlende Punkte wurden ergänzt.` : ''}`;
+    const nrw = !stash && Maps.covers('nrwdop', t); $('nrw').hidden = !nrw; if (nrw) $('nrwOpen').href = Maps.wmsUrl(Maps.BASE.nrwdop, t, 2048);
     $('calib').hidden = !D || measured.length < 5;
     const fact = (a, b) => [el('dt', { textContent: a }), el('dd', { textContent: b })];
     $('facts').replaceChildren(...(D ? [['Länge', num(D.length, 0) + ' m'], ['Gefälle', num((D.z[0] - D.z[D.n - 1]) / D.length * 100) + ' %'], ['Fahrzeit', num(S.time, 0) + ' s'], ['Auftrag', num(SEC.fill) + ' m³'], ['Abtrag', num(SEC.cut) + ' m³']] : []).map(a => el('div', {}, ...fact(...a))));
@@ -552,6 +558,13 @@
   };
   $('calibrate').onclick = () => { const c = T.calibrate(D, P.rider, P.maxEfh, measured); if (!c) return note('Zu wenige Tempowerte im GPS.'); remember(); P.rider.crr = c.crr; P.rider.v0 = c.v0; update(); note(`Rollwiderstand ${num(c.crr, 4)}, Starttempo ${kmh(c.v0)}. Mittlere Abweichung vom GPS: ${num(c.rms * 3.6)} km/h. Bremsen und Treten stecken mit drin.`); };
 
+  picked('fImg', async ([f]) => {
+    const t = P.terrain, i = new Image(); i.src = URL.createObjectURL(f);
+    try { await i.decode(); } catch { throw new Error('Das Bild konnte nicht gelesen werden.'); } finally { setTimeout(() => URL.revokeObjectURL(i.src), 5000); }
+    if (Math.abs(i.naturalWidth / i.naturalHeight - 1) > 0.02) throw new Error('Das Bild muss quadratisch sein, so wie es Schritt 1 liefert. Bitte nicht zuschneiden und keinen Screenshot nehmen.');
+    const c = el('canvas', { width: 2048, height: 2048 }); c.getContext('2d').drawImage(i, 0, 0, 2048, 2048);
+    t.map = { key: 'nrwdop', url: c.toDataURL('image/jpeg', 0.88), chosen: true }; savedTerrain = null; save(); await loadMap(); note('NRW-Luftbild liegt jetzt auf dem Gelände.');
+  });
   picked('fJson', async ([f]) => {
     closeOverview();
     const bad = () => { throw new Error('Das ist keine gültige Projektdatei.'); }; let q; try { q = JSON.parse(await f.text()); } catch { bad(); }
@@ -614,7 +627,7 @@ ${t.zone && !t.demo ? `<CoordinateSystem desc="ETRS89 / UTM ${t.zone}N" epsgCode
   $('xPrint').onclick = async () => {
     if (!D || !SEC) return note('Es gibt noch keine Linie.'); if (nonlocal) return note('Drucken ist in dieser Ansicht gesperrt. Öffne den Planer dafür auf der eigenen Webseite oder lokal.');
     const root = document.documentElement, theme = root.dataset.theme, old = { view, sel, cursor, waterOn, cam: { ...cam } }, img = (c, cls) => el('img', { src: c.toDataURL('image/png'), className: cls });
-    root.dataset.theme = 'light'; sel = -1; cursor = null; waterOn = !!flow(); setView('map'); const keep = mapImg; if (mapFlat) mapImg = null; fitView(); draw(); mapImg = keep;
+    root.dataset.theme = 'light'; sel = -1; cursor = null; waterOn = !!flow(); setView('map'); fitView(); draw();
     const map = img($('map'), 'big'), prof = img($('chart'), 'big'), tmp = el('canvas', { className: 'shot' }); document.body.append(tmp);
     const table = (head, rows) => el('table', {}, el('thead', {}, el('tr', {}, ...head.map(h => el('th', { textContent: h })))), el('tbody', {}, ...rows.map(q => el('tr', {}, ...q.map(c => el('td', { textContent: c }))))));
     const h = t => el('h2', { textContent: t }), p = t => el('p', { textContent: t }), jumps = S.jumps.map(j => { sel = j.ft.idx; drawJump(tmp); const w = windows.get(sel), f = j.ft.f; return el('section', {}, el('h3', { textContent: `${T.TYPES[f.type]} bei ${num(j.ft.s, 0)} m: ${j.status === 'ok' && tightWindow(w) ? 'knappes Tempofenster' : VERDICT[j.status]}` }), img(tmp, 'jump'),
@@ -622,7 +635,7 @@ ${t.zone && !t.demo ? `<CoordinateSystem desc="ETRS89 / UTM ${t.zone}N" epsgCode
     tmp.remove(); const cs = T.corners(D, S), wf = flow(), wet = wf && T.wetSpots(D, wf, WATER_MIN), r = P.rider, t = P.terrain;
     $('report').replaceChildren(el('h1', { textContent: P.name }), p(`Trail-Planung vom ${new Date().toLocaleDateString('de-DE')}. Lage: ${t.demo ? 'Beispielgelände' : `UTM-Zone ${t.zone || '?'}, Start ${num(t.x0 + D.x[0], 0)} / ${num(t.y0 + D.y[0], 0)}`}.`),
       table(['Länge', 'Höhenunterschied', 'Gefälle', 'Auftrag', 'Abtrag', 'Baufläche', 'Oberboden (15 cm)'], [[num(D.length, 0) + ' m', num(D.z[0] - D.z[D.n - 1]) + ' m', num((D.z[0] - D.z[D.n - 1]) / D.length * 100) + ' %', num(SEC.fill) + ' m³', num(SEC.cut) + ' m³', num(SEC.dug, 0) + ' m²', num(SEC.dug * 0.15) + ' m³']]),
-      h('Lageplan'), map, p([t.online && t.online.credit, mapImg && t.map && Maps.BASE[t.map.key].credit].filter(Boolean).join(', ') || 'Ohne Kartengrundlage.'), h('Längsprofil und Tempo'), prof, h('Sprünge'), ...(jumps.length ? jumps : [p('Keine.')]),
+      h('Lageplan'), map, p([t.online && t.online.credit, shown && Maps.BASE[shown].credit].filter(Boolean).join(', ') || 'Ohne Kartengrundlage.'), h('Längsprofil und Tempo'), prof, h('Sprünge'), ...(jumps.length ? jumps : [p('Keine.')]),
       h('Kurven'), cs.length ? table(['Station', 'Richtung', 'Radius', 'Tempo', 'Schräglage'], cs.map(c => [`${num(c.from, 0)}–${num(c.to, 0)} m`, c.side, num(c.r) + ' m', kmh(c.v), num(c.bank, 0) + '°'])) : p('Keine Kurve unter 15 m Radius.'),
       h('Wasser'), !wet ? p('Nicht berechnet, weil ein Geländemodell fehlt.') : wet.cross.length + wet.sinks.length ? table(['Station', 'Art', 'Größe', 'Vorschlag'], [...wet.cross.map(c => { const q = T.pipe(c.area, P.rain ?? 100); return [num(c.s, 0) + ' m', 'Wasserlauf', `${num(c.area, 0)} m², ${num(q.q * 1000, 0)} l/s`, q.dn ? `Rohr DN ${q.dn}` : 'Brücke oder Furt']; }), ...wet.sinks.map(c => [num(c.s, 0) + ' m', 'Senke', num(c.depth, 1) + ' m tief', 'Ableitung'])]) : p('Keine Auffälligkeiten.'),
       h('Annahmen'), p(`Fahrer mit Rad ${num(r.mass, 0)} kg, Rollwiderstand ${num(r.crr, 3)}, cwA ${num(r.cda, 2)} m², Starttempo ${kmh(r.v0)}, Höchsttempo ${kmh(r.vmax)}, Tretleistung ${num(r.power || 0, 0)} W, Fallhöhe höchstens ${num(P.maxEfh)} m, Breite ${num(P.width)} m, Böschung 1:1,25, Starkregen ${num(P.rain ?? 100, 0)} mm/h. Gelände: ${t.demo ? 'erfunden' : t.online ? `${t.online.name}, etwa ${num(t.online.res)} m Auflösung` : t.coarse ? 'grobe GPS-Höhen' : 'eigenes Geländemodell'}.`),
@@ -636,7 +649,7 @@ ${t.zone && !t.demo ? `<CoordinateSystem desc="ETRS89 / UTM ${t.zone}N" epsgCode
   const ro = new ResizeObserver(() => paint()); ro.observe($('view')); ro.observe($('chart'));
   new MutationObserver(() => { paint(); if (P) panel(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   P = demo(); compute(true); terrainChanged(); setMode('move'); setView('gl'); panel();
-  // Link mit Ort, z. B. …/#Gummersbach, öffnet direkt die Übersicht
+  // Link mit Ort, z. B. …/#Musterstadt, öffnet direkt die Übersicht
   async function fromLink() { let n = ''; try { n = decodeURIComponent(location.hash.slice(1)).trim(); } catch { /* kaputter Link */ } if (!n || nonlocal) return; $('q').value = n; try { openOverview((await Maps.find(n))[0]); } catch (e) { note(e.message); } }
   const h0 = home(); if (h0) $('around').textContent = `20 km um ${h0.name.split(',')[0]}`;
   addEventListener('hashchange', fromLink);

@@ -31,8 +31,11 @@ Dann `http://localhost:8000` öffnen.
 | [Mapterhorn](https://mapterhorn.com) | Höhen | je nach Gegend bis etwa 1 m, sonst gröber. Die Auflösung steht im Planer. |
 | [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) | Ersatz für Höhen | zu grob für die Sprungplanung |
 | [OpenStreetMap](https://www.openstreetmap.org/copyright) | Kartenbild, Ortssuche | nur über einen Server |
-| [Geobasis NRW](https://www.bezreg-koeln.nrw.de/geobasis-nrw) | Luftbild und topografische Karte | nur NRW, dort voreingestellt |
+| [Esri World Imagery](https://goto.arcgisonline.com/maps/World_Imagery) | Satellitenbild weltweit, Standard | nur für nicht kommerzielle Nutzung gedacht, Bedingungen bei Esri beachten |
+| [Geobasis NRW](https://www.bezreg-koeln.nrw.de/geobasis-nrw) | Luftbild und topografische Karte | nur NRW. Das Luftbild ersetzt dort das Satellitenbild, sobald es geladen ist. |
 | [basemap.de](https://basemap.de) | Kartenbild | nur Deutschland, wird in der Projektdatei mitgespeichert |
+
+Kommt das NRW-Luftbild nicht von allein, öffnet „NRW-Luftbild öffnen“ den passenden Ausschnitt beim Landesdienst. Das gespeicherte Bild lässt sich danach in den Planer laden und bleibt im Projekt.
 
 Beim Laden erfahren diese Dienste, welche Gegend du ansiehst. Die GPX-Datei selbst verlässt den Browser nicht, Strecken werden nur dort gespeichert. Ist nichts erreichbar, nimmt der Planer GPS-Höhen. Das reicht zum Ausprobieren, nicht zum Bauen.
 
