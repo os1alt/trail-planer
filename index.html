@@ -38,6 +38,7 @@
     </details>
     <details open><summary>Sprünge und Roller</summary>
       <div class="row" id="adders"></div>
+      <button id="allSoft" hidden>Alle Landungen an die Flugbahn anpassen</button>
       <div id="feats"></div>
       <div id="editor"></div>
     </details>
@@ -47,7 +48,7 @@
     <details><summary>Kurven und Anlieger</summary><div id="corners"></div></details>
     <details><summary>Speichern und Export</summary>
       <p>Der Planer speichert automatisch in diesem Browser. Für ein anderes Gerät oder als Sicherung brauchst du die Projektdatei.</p>
-      <div class="row"><button id="xJson">Projektdatei sichern</button><label class="btn">Projektdatei öffnen<input id="fJson" type="file"></label><button id="xCsv">Absteckliste (CSV)</button><button id="xGpx">Route fürs Handy (GPX)</button><button id="xDxf">Linien für CAD (DXF)</button><button id="xObj">3D-Modell (OBJ)</button><button id="blank">Linie leeren</button></div>
+      <div class="row"><button id="xPrint" class="main">Planmappe drucken oder als PDF</button><button id="xJson">Projektdatei sichern</button><label class="btn">Projektdatei öffnen<input id="fJson" type="file"></label><button id="xCsv">Absteckliste (CSV)</button><button id="xGpx">Route fürs Handy (GPX)</button><button id="xDxf">Linien für CAD (DXF)</button><button id="xXml">Baggerdaten (LandXML)</button><button id="xObj">3D-Modell (OBJ)</button><button id="blank">Linie leeren</button></div>
     </details>
     <p class="warn">Die Berechnung ist eine Planungshilfe mit vereinfachter Physik. Prüfe jeden Sprung vor Ort und taste dich langsam heran. Baue nur mit Erlaubnis des Grundeigentümers.</p>
   </aside>
@@ -65,6 +66,7 @@
     <div class="row"><button id="take" type="button" class="main">Linie übernehmen</button><button id="drop" type="button">Abbrechen</button></div>
   </div>
 </dialog>
+<article id="report"></article>
 <script src="core.js"></script><script src="gpx.js"></script><script src="maps.js"></script><script src="view3d.js"></script><script src="app.js"></script>
 </body>
 </html>

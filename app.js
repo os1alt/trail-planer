@@ -15,9 +15,10 @@
 
   // ---------- Projekt ----------
   function demo() {
-    const p = { name: 'Beispiel-Trail', terrain: { ...T.demoTerrain(), demo: true }, smoothing: 8, width: 1.8, maxEfh: 1, maxBank: 35, rider: { power: 0, mass: 85, cda: 0.55, crr: 0.035, v0: 4, vmax: 10 }, measured: [], features: [],
+    const p = { name: 'Beispiel-Trail', terrain: { ...T.demoTerrain(), demo: true }, smoothing: 8, width: 1.8, maxEfh: 1, maxBank: 35, ease: 4, rain: 100, rider: { power: 0, mass: 85, cda: 0.55, crr: 0.035, v0: 4, vmax: 10 }, measured: [], features: [],
       points: [[62, 212], [60, 190], [64, 165], [72, 142], [88, 126], [94, 112], [80, 100], [58, 92], [46, 78], [54, 62], [62, 40], [64, 12]].map(([x, y]) => ({ x, y })) };
     p.features = [{ type: 'roller', s: 22, ...T.DEFAULTS.roller }, { type: 'table', s: 48, ...T.DEFAULTS.table }, { type: 'drop', s: 134, ...T.DEFAULTS.drop }, { type: 'double', s: 192, ...T.DEFAULTS.double }];
+    p.features.forEach(f => { if (f.type !== 'roller') f.soft = 0.3; });
     p.features.forEach((f, i) => { if (f.type !== 'roller') f.gap = T.fitGap(p, i) ?? f.gap; });
     return p;
   }
@@ -174,7 +175,10 @@
     if (!waters.has(t)) {
       const w = T.water(t), p = new Path2D(), big = new Path2D();
       for (let k = 0; k < w.acc.length; k++) if (w.acc[k] >= WATER_MIN && w.to[k] >= 0) { const q = w.acc[k] >= WATER_MIN * 8 ? big : p, a = k % w.nx, b = w.to[k] % w.nx; q.moveTo(a * w.cell, (k - a) / w.nx * w.cell); q.lineTo(b * w.cell, (w.to[k] - b) / w.nx * w.cell); }
-      waters.set(t, { ...w, small: p, big });
+      // Rot: viel Wasser auf steilem Hang
+      const e = T.erosion(t, w), risk = el('canvas', { width: w.nx, height: w.ny }), g = risk.getContext('2d'), im = g.createImageData(w.nx, w.ny);
+      for (let k = 0; k < e.length; k++) { const o = ((w.ny - 1 - Math.floor(k / w.nx)) * w.nx + k % w.nx) * 4; im.data[o] = 200; im.data[o + 1] = 30; im.data[o + 3] = T.clamp((e[k] - 15) * 6, 0, 170); } g.putImageData(im, 0, 0);
+      waters.set(t, { ...w, small: p, big, risk });
     }
     return waters.get(t);
   }
@@ -198,6 +202,7 @@
     g.imageSmoothingEnabled = true;
     if (mapImg) { const [a, b] = toScr(0, (t.ny - 1) * t.cell); g.imageSmoothingQuality = 'high'; g.drawImage(mapImg, a, b, (t.nx - 1) * t.cell * k, (t.ny - 1) * t.cell * k); g.globalAlpha = 0.35; g.globalCompositeOperation = 'multiply'; }
     g.drawImage(relief, x, y, relief.width * c * k, relief.height * c * k); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+    if (waterOn && flow()) { const w = flow(), [a, b] = toScr(-w.cell / 2, (w.ny - 0.5) * w.cell); g.drawImage(w.risk, a, b, w.nx * w.cell * k, w.ny * w.cell * k); }
     g.save(); const [ox, oy] = toScr(0, 0); g.translate(ox, oy); g.scale(k, -k); g.lineWidth = 0.8 / k; g.strokeStyle = '#6b4a3388'; g.stroke(contour);
     if (waterOn && flow()) { const w = flow(); g.lineCap = 'round'; g.strokeStyle = '#0a5fb4'; g.lineWidth = Math.min(1.8 / k, 1.5); g.stroke(w.small); g.lineWidth = 3.5 / k; g.stroke(w.big); }
     g.restore();
@@ -311,7 +316,7 @@
   }
 
   // ---------- Seitenleiste ----------
-  const FIELDS = { h: ['Höhe Absprung (m)', 0.1, 3, 0.1], angle: ['Absprungwinkel (°)', 5, 60, 1], gap: ['Weite bis Landung (m)', 0.5, 25, 0.1], hl: ['Höhe Landung (m)', 0.2, 3, 0.1], landing: ['Landewinkel (°)', 8, 45, 1] };
+  const FIELDS = { h: ['Höhe Absprung (m)', 0.1, 3, 0.1], angle: ['Absprungwinkel (°)', 5, 60, 1], gap: ['Weite bis Landung (m)', 0.5, 25, 0.1], hl: ['Höhe Landung (m)', 0.2, 3, 0.1], landing: ['Landewinkel (°)', 8, 45, 1], soft: ['Fallhöhe überall (m)', 0.05, 0.8, 0.05] };
   function field(id, [label, min, max, stp], value, set) {
     const i = el('input', { id, type: 'number', min, max, step: stp, value, inputMode: 'decimal' });
     i.onchange = () => { const v = i.valueAsNumber; if (!Number.isFinite(v)) { i.value = value; return; } remember(); set(T.clamp(v, min, max)); update(); };
@@ -336,38 +341,47 @@
     const fact = (a, b) => [el('dt', { textContent: a }), el('dd', { textContent: b })];
     $('facts').replaceChildren(...(D ? [['Länge', num(D.length, 0) + ' m'], ['Gefälle', num((D.z[0] - D.z[D.n - 1]) / D.length * 100) + ' %'], ['Fahrzeit', num(S.time, 0) + ' s'], ['Auftrag', num(SEC.fill) + ' m³'], ['Abtrag', num(SEC.cut) + ' m³']] : []).map(a => el('div', {}, ...fact(...a))));
     $('feats').replaceChildren(...(D ? D.feats : []).map(f => {
-      const j = S.jumps.find(e => e.ft.idx === f.idx), pr = problems(f), bad = pr || (j && j.status !== 'ok'), b = el('button', { onclick: () => select(sel === f.idx ? -1 : f.idx, true) }, `${T.TYPES[f.f.type]} bei ${num(f.s, 0)} m`);
-      b.setAttribute('aria-pressed', f.idx === sel); b.append(el('span', { className: bad ? 'bad' : 'ok', textContent: pr ? 'prüfen' : j ? VERDICT[j.status] : f.f.type === 'roller' ? '' : 'wird überflogen' }));
+      const j = S.jumps.find(e => e.ft.idx === f.idx), pr = problems(f), w = windows.get(f.idx), tight = !pr && j && j.status === 'ok' && tightWindow(w), bad = pr || tight || (j && j.status !== 'ok'), b = el('button', { onclick: () => select(sel === f.idx ? -1 : f.idx, true) }, `${T.TYPES[f.f.type]} bei ${num(f.s, 0)} m`);
+      b.setAttribute('aria-pressed', f.idx === sel); b.append(el('span', { className: bad ? 'bad' : 'ok', textContent: pr ? 'prüfen' : tight ? 'knapp' : j ? VERDICT[j.status] : f.f.type === 'roller' ? '' : 'wird überflogen' }));
       b.append(el('small', { textContent: (pr || (j ? `${kmh(j.v)}, ${num(j.air, 2)} s Airtime, ${num(j.dist)} m weit, Fallhöhe ${num(j.efh)} m` : `${num(f.f.h)} m hoch, ${num(f.f.gap)} m lang`)).replace(/(\d) (?=m\b|s\b|km)/g, '$1\u00a0') })); return b;
     }));
+    $('allSoft').hidden = !P.features.some(f => f.type !== 'roller' && !(f.soft > 0));
     if (S && S.stall != null) $('feats').prepend(el('p', { className: 'bad', textContent: `Ab ${num(S.stall, 0)} m reicht der Schwung nicht. Der Planer rechnet dort mit Schrittgeschwindigkeit weiter.` }));
     editor(); settings();
     const cs = S ? T.corners(D, S) : [], tiltOf = c => { let m = 0; for (let i = Math.round(c.from / DS); i <= c.to / DS; i++) m = Math.max(m, Math.abs(TILT[i] || 0)); return Math.atan(m) * 180 / Math.PI; };
-    const wf = D && flow(), wet = wf ? T.wetSpots(D, wf, WATER_MIN) : null, row = (a, b) => el('div', {}, el('span', { textContent: a }), el('strong', { textContent: b }));
+    const wf = D && flow(), wet = wf ? T.wetSpots(D, wf, WATER_MIN) : null, steep = D && !P.terrain.coarse ? T.steepParts(D, P.terrain) : [], row = (a, b) => el('div', {}, el('span', { textContent: a }), el('strong', { textContent: b }));
     $('wet').replaceChildren(el('p', { textContent: !D ? 'Noch keine Linie.' : !wf ? 'Für Wasserläufe braucht es ein Geländemodell.' : wet.cross.length + wet.sinks.length ? 'Hier solltest du Wasser ableiten. Zuflüsse von außerhalb des geladenen Geländes fehlen.' : `Kein Fließweg mit mehr als ${WATER_MIN} m² Einzugsgebiet und keine Senke auf der Linie. Zuflüsse von außerhalb des geladenen Geländes fehlen.` }),
-      ...(wet ? [...wet.cross.map(c => row(`Wasserlauf bei ${num(c.s, 0)} m`, `${num(c.area, 0)} m²`)), ...wet.sinks.map(c => row(`Senke bei ${num(c.s, 0)} m`, `${num(c.depth, 1)} m tief`))] : []));
+      ...(wet ? [...wet.cross.map(c => { const q = T.pipe(c.area, P.rain ?? 100); return row(`Wasserlauf bei ${num(c.s, 0)} m, ${num(c.area, 0)} m²`, q.dn ? `Rohr DN ${q.dn}` : 'Brücke oder Furt'); }), ...wet.sinks.map(c => row(`Senke bei ${num(c.s, 0)} m`, `${num(c.depth, 1)} m tief`))] : []), ...(steep.length ? [el('p', { textContent: 'Hier läuft Wasser den Trail entlang und wäscht ihn aus. Plane Querneigung, Wellen oder Ableitungen ein.' }), ...steep.map(c => row(`${num(c.from, 0)} bis ${num(c.to, 0)} m`, `bis ${num(c.grade * 100, 0)} % steil`))] : []));
     $('corners').replaceChildren(el('p', { textContent: cs.length ? 'Schräglage beim berechneten Tempo. Daraus formt der Planer Anlieger. 15° hält er dabei ohne Neigung für fahrbar.' : 'Keine Kurve unter 15 m Radius.' }),
       ...cs.map(c => el('div', {}, el('span', { textContent: `${num(c.from, 0)} bis ${num(c.to, 0)} m, ${c.side}, Radius ${num(c.r)} m` }), el('strong', { textContent: num(c.bank, 0) + '°' + (tiltOf(c) > 2 ? `, Anlieger ${num(tiltOf(c), 0)}°` : '') }))));
   }
+  $('allSoft').onclick = () => { remember(); P.features.forEach((f, i) => { if (f.type === 'roller') return; f.soft = 0.3; f.gap = T.fitGap(P, i) ?? f.gap; }); update(); note('Alle Landungen folgen jetzt der Flugbahn, die Weiten passen zum Tempo.'); };
+  // Unter 4 km/h Spielraum entscheidet schon ein Windstoß oder ein nasser Boden
+  const tightWindow = w => !w || (w.hi - w.lo) * 3.6 < 4;
   function editor() {
     const f = P.features[sel], box = $('editor'); box.replaceChildren(); if (!f || !D) return;
     const j = S.jumps.find(e => e.ft.idx === sel), w = windows.get(sel), cv = el('canvas'), dl = el('dl');
     const add = (a, b) => dl.append(el('div', {}, el('dt', { textContent: a }), el('dd', { textContent: b })));
     if (f.type !== 'roller') { add('Passendes Tempo', w ? `${num(w.lo * 3.6, 0)}–${num(w.hi * 3.6, 0)} km/h` : 'keins'); if (j) { add('Absprung absolut', num(j.launch, 0) + '°'); const top = Math.max(...j.path.map(q => q.z)) - D.z[D.feats.find(e => e.idx === sel).i0]; add('Höchster Punkt', `${num(top)} m über Kante`); if (j.gforce) add('Druck im Absprung', num(j.gforce) + ' g'); } }
-    const keys = f.type === 'roller' ? { h: ['Höhe (m)', 0.1, 2, 0.1], gap: ['Länge (m)', 1, 15, 0.1] } : f.type === 'drop' ? { ...FIELDS, angle: ['Absprungwinkel (°)', 0, 30, 1] } : FIELDS;
+    const keys = f.type === 'roller' ? { h: ['Höhe (m)', 0.1, 2, 0.1], gap: ['Länge (m)', 1, 15, 0.1] } : f.type === 'drop' ? { ...FIELDS, angle: ['Absprungwinkel (°)', 0, 30, 1] } : { ...FIELDS };
+    if (f.type !== 'roller') { delete keys[f.soft > 0 ? 'landing' : 'soft']; const sh = D.feats.find(e => e.idx === sel).sh; if (sh.steep) add('Landung', `bis ${num(sh.steep, 0)}° steil`); }
     const pos = el('input', { id: 'fPos', type: 'range', min: 0, max: Math.floor(D.length), step: 0.5, value: f.s }), lab = el('label', { className: 'wide' }, `Position: ${num(f.s)} m`, pos); let started = false;
     pos.oninput = () => { if (!started) { remember(); started = true; } f.s = pos.valueAsNumber; lab.firstChild.data = `Position: ${num(f.s)} m`; update(false); drawJump(cv); }; pos.onchange = () => update();
     box.append(cv, dl, el('div', { className: 'fields' }, lab, ...Object.entries(keys).map(([k, d]) => field('f_' + k, d, f[k], v => { f[k] = v; }))));
+    if (f.type !== 'roller' && tightWindow(w)) box.append(el('p', { className: 'bad', textContent: `${w ? `Der Sprung klappt nur in einem Bereich von ${num((w.hi - w.lo) * 3.6)} km/h.` : 'Der Sprung klappt bei keinem Tempo.'} Mehr Spielraum bringen eine höhere Landung, ein flacherer Absprung oder eine kürzere Weite.` }));
     const row = el('div', { className: 'row' });
+    if (f.type !== 'roller') { const c = el('input', { id: 'fSoft', type: 'checkbox', checked: f.soft > 0, onchange: () => { remember(); f.soft = c.checked ? 0.3 : 0; update(); if (f.soft && !D.feats.find(e => e.idx === sel)?.sh.steep) note('Für diese Maße gibt es keine passende Landekurve. Der Planer nimmt weiter die gerade Landung.'); } }); box.append(el('label', { className: 'check' }, c, 'Landung an die Flugbahn anpassen')); }
     if (f.type !== 'roller') row.append(el('button', { textContent: 'Weite ans Tempo anpassen', onclick: () => { const g = T.fitGap(P, sel); if (g == null) return note('Hier passt keine Weite. Der Fahrer ist zu langsam oder der Platz reicht nicht.'); remember(); f.gap = g; update(); } }));
     row.append(el('button', { textContent: 'Entfernen', onclick: () => { remember(); P.features.splice(sel, 1); sel = -1; update(); } })); box.append(row);
     drawJump(cv);
   }
+  // Die Linie wird minimal kürzer oder länger, Bauwerke behalten ihren Ort
+  function editEase(v) { editLine(() => { P.ease = v; }, true); }
   function settings() {
     const r = P.rider;
     $('settings').replaceChildren(field('s_v0', ['Starttempo (km/h)', 0, 60, 1], Math.round(r.v0 * 3.6), v => { r.v0 = v / 3.6; }), field('s_vm', ['Höchsttempo, bremst ab (km/h)', 10, 80, 1], Math.round(r.vmax * 3.6), v => { r.vmax = v / 3.6; }),
       field('s_m', ['Fahrer mit Rad (kg)', 20, 180, 1], r.mass, v => { r.mass = v; }), field('s_c', ['Rollwiderstand (0,02 hart, 0,06 weich)', 0.005, 0.2, 0.0025], r.crr, v => { r.crr = v; }), field('s_a', ['Luftwiderstand cwA (m²)', 0.1, 1.2, 0.05], r.cda, v => { r.cda = v; }),
-      field('s_p', ['Tretleistung (Watt, 0 = rollen)', 0, 600, 10], r.power || 0, v => { r.power = v; }), field('s_b', ['Anlieger höchstens (°, 0 = keine)', 0, 60, 1], P.maxBank ?? 35, v => { P.maxBank = v; }), field('s_e', ['Höchste Fallhöhe (m)', 0.2, 2, 0.1], P.maxEfh, v => { P.maxEfh = v; }), field('s_w', ['Trailbreite (m)', 0.4, 6, 0.1], P.width, v => { P.width = v; }), field('s_g', ['Boden glätten über (m)', 0, 40, 1], P.smoothing, v => { P.smoothing = v; }));
+      field('s_p', ['Tretleistung (Watt, 0 = rollen)', 0, 600, 10], r.power || 0, v => { r.power = v; }), field('s_b', ['Anlieger höchstens (°, 0 = keine)', 0, 60, 1], P.maxBank ?? 35, v => { P.maxBank = v; }), field('s_e', ['Höchste Fallhöhe (m)', 0.2, 2, 0.1], P.maxEfh, v => { P.maxEfh = v; }), field('s_w', ['Trailbreite (m)', 0.4, 6, 0.1], P.width, v => { P.width = v; }), field('s_g', ['Boden glätten über (m)', 0, 40, 1], P.smoothing, v => { P.smoothing = v; }), field('s_k', ['Weiche Kurvenübergänge (m)', 0, 12, 0.5], P.ease ?? 0, v => editEase(v)), field('s_r', ['Starkregen für Rohre (mm/h)', 20, 300, 10], P.rain ?? 100, v => { P.rain = v; }));
   }
 
   // ---------- Bedienung ----------
@@ -380,7 +394,7 @@
   $('name').onchange = e => { remember(); P.name = e.target.value.trim() || 'Mein Trail'; update(); };
   $('adders').append(...Object.entries(T.TYPES).map(([k, n]) => el('button', { textContent: n + ' +', onclick: () => {
     if (!D) return note('Zeichne zuerst eine Linie.');
-    remember(); const last = Math.max(0, ...D.feats.map(f => f.to)), f = { type: k, s: 0, ...T.DEFAULTS[k] }, sh = T.shape(f);
+    remember(); const last = Math.max(0, ...D.feats.map(f => f.to)), f = { type: k, s: 0, ...T.DEFAULTS[k] }, sh = T.shape(f); if (k !== 'roller') f.soft = 0.3;
     f.s = Math.round(T.clamp(cursor ?? last + 5 - sh.from, -sh.from, Math.max(-sh.from, D.length - sh.to)) * 10) / 10;
     P.features.push(f); if (k !== 'roller') f.gap = T.fitGap(P, P.features.length - 1) ?? f.gap; sel = P.features.length - 1; update(); select(sel, true);
   } })));
@@ -506,7 +520,7 @@
     const z = new Float32Array(Uint8Array.from(atob(t.z), c => c.charCodeAt(0)).buffer); if (z.length !== t.nx * t.ny) bad();
     if (t.map && !(t.map.key in Maps.BASE && (t.map.url == null || /^data:image\/jpeg;base64,/.test(t.map.url)))) t.map = null;
     if (t.online && !/^https:\/\//.test(t.online.link)) t.online = null;
-    remember(); delete q.format; P = { ...q, name: String(q.name).slice(0, 60), measured: Array.isArray(q.measured) ? q.measured : [], maxBank: fin(q.maxBank) ? q.maxBank : 35, terrain: { ...t, z } }; sel = -1; cursor = null; terrainChanged(); update(); note('Projekt geöffnet.');
+    remember(); delete q.format; P = { ...q, name: String(q.name).slice(0, 60), measured: Array.isArray(q.measured) ? q.measured : [], maxBank: fin(q.maxBank) ? q.maxBank : 35, ease: fin(q.ease) ? T.clamp(q.ease, 0, 12) : 0, rain: fin(q.rain) ? q.rain : 100, features: q.features.map(e => ({ ...e, soft: fin(e.soft) ? T.clamp(e.soft, 0, 0.8) : 0 })), terrain: { ...t, z } }; sel = -1; cursor = null; terrainChanged(); update(); note('Projekt geöffnet.');
   });
   const hosted = window.claude && window.claude.use ? window.claude.use('downloads').catch(() => null) : null;
   async function offer(ext, data, type) {
@@ -538,6 +552,43 @@
     for (const q of SEC.list) for (const p of q.pts) o.push(`v ${p.x.toFixed(3)} ${p.y.toFixed(3)} ${(p.z - z0).toFixed(3)}`);
     for (let j = 0; j < SEC.list.length - 1; j++) for (let i = 1; i < n; i++) { const a = j * n + i; o.push(`f ${a} ${a + n} ${a + n + 1} ${a + 1}`); }
     offer('.obj', o.join('\n') + '\n', 'text/plain');
+  };
+  $('xXml').onclick = () => { // LandXML 1.2: Achse, Längsprofil und Oberfläche. Reihenfolge der Koordinaten: Hochwert, Rechtswert, Höhe
+    if (!D || !SEC) return note('Es gibt noch keine Linie.');
+    const t = P.terrain, x0 = t.x0, y0 = t.y0, name = P.name.replace(/[&<>"]/g, ' '), st = []; for (let i = 0; i < D.n; i += 5) st.push(i); if (st[st.length - 1] !== D.n - 1) st.push(D.n - 1);
+    const rows = SEC.list.filter((_, i) => i % 2 === 0 || i === SEC.list.length - 1).map(q => q.pts.filter((_, i) => i % 2 === 0)), n = rows[0].length, now = new Date(), p2 = v => String(v).padStart(2, '0');
+    const pts = rows.flat().map((p, i) => `<P id="${i + 1}">${(y0 + p.y).toFixed(3)} ${(x0 + p.x).toFixed(3)} ${p.z.toFixed(3)}</P>`), faces = [];
+    for (let j = 0; j < rows.length - 1; j++) for (let i = 1; i < n; i++) { const a = j * n + i; faces.push(`<F>${a} ${a + n} ${a + n + 1}</F><F>${a} ${a + n + 1} ${a + 1}</F>`); }
+    offer('.xml', `<?xml version="1.0" encoding="UTF-8"?>
+<LandXML xmlns="http://www.landxml.org/schema/LandXML-1.2" version="1.2" date="${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}" time="${p2(now.getHours())}:${p2(now.getMinutes())}:${p2(now.getSeconds())}">
+<Units><Metric areaUnit="squareMeter" linearUnit="meter" volumeUnit="cubicMeter" temperatureUnit="celsius" pressureUnit="milliBars"/></Units>
+${t.zone && !t.demo ? `<CoordinateSystem desc="ETRS89 / UTM ${t.zone}N" epsgCode="${25800 + t.zone}"/>\n` : ''}<Project name="${name}"/><Application name="Trail-Planer"/>
+<Alignments><Alignment name="${name}" length="${D.length.toFixed(3)}" staStart="0"><CoordGeom><IrregularLine><Start>${(y0 + D.y[0]).toFixed(3)} ${(x0 + D.x[0]).toFixed(3)}</Start><End>${(y0 + D.y[D.n - 1]).toFixed(3)} ${(x0 + D.x[D.n - 1]).toFixed(3)}</End><PntList2D>${st.map(i => `${(y0 + D.y[i]).toFixed(3)} ${(x0 + D.x[i]).toFixed(3)}`).join(' ')}</PntList2D></IrregularLine></CoordGeom>
+<Profile name="${name}"><ProfAlign name="Trail">${st.map(i => `<PVI>${(i * DS).toFixed(2)} ${D.z[i].toFixed(3)}</PVI>`).join('')}</ProfAlign></Profile></Alignment></Alignments>
+<Surfaces><Surface name="Trail"><Definition surfType="TIN"><Pnts>${pts.join('')}</Pnts><Faces>${faces.join('')}</Faces></Definition></Surface></Surfaces>
+</LandXML>
+`, 'application/xml');
+  };
+
+  // Planmappe: Bericht aufbauen und über den Druckdialog als PDF sichern
+  $('xPrint').onclick = async () => {
+    if (!D || !SEC) return note('Es gibt noch keine Linie.'); if (nonlocal) return note('Drucken ist in dieser Ansicht gesperrt. Öffne den Planer dafür auf der eigenen Webseite oder lokal.');
+    const root = document.documentElement, theme = root.dataset.theme, old = { view, sel, cursor, waterOn, cam: { ...cam } }, img = (c, cls) => el('img', { src: c.toDataURL('image/png'), className: cls });
+    root.dataset.theme = 'light'; sel = -1; cursor = null; waterOn = !!flow(); setView('map'); fitView(); draw();
+    const map = img($('map'), 'big'), prof = img($('chart'), 'big'), tmp = el('canvas', { className: 'shot' }); document.body.append(tmp);
+    const table = (head, rows) => el('table', {}, el('thead', {}, el('tr', {}, ...head.map(h => el('th', { textContent: h })))), el('tbody', {}, ...rows.map(q => el('tr', {}, ...q.map(c => el('td', { textContent: c }))))));
+    const h = t => el('h2', { textContent: t }), p = t => el('p', { textContent: t }), jumps = S.jumps.map(j => { sel = j.ft.idx; drawJump(tmp); const w = windows.get(sel), f = j.ft.f; return el('section', {}, el('h3', { textContent: `${T.TYPES[f.type]} bei ${num(j.ft.s, 0)} m: ${j.status === 'ok' && tightWindow(w) ? 'knappes Tempofenster' : VERDICT[j.status]}` }), img(tmp, 'jump'),
+      table(['Tempo', 'Passendes Tempo', 'Airtime', 'Weite', 'Fallhöhe', 'Absprung', 'Kante', 'Lücke', 'Landekante'], [[kmh(j.v), w ? `${num(w.lo * 3.6, 0)}–${num(w.hi * 3.6, 0)} km/h` : 'keins', num(j.air, 2) + ' s', num(j.dist) + ' m', num(j.efh, 2) + ' m', num(j.launch, 0) + '°', num(f.h) + ' m', num(f.gap) + ' m', num(f.hl) + ' m']])); });
+    tmp.remove(); const cs = T.corners(D, S), wf = flow(), wet = wf && T.wetSpots(D, wf, WATER_MIN), r = P.rider, t = P.terrain;
+    $('report').replaceChildren(el('h1', { textContent: P.name }), p(`Trail-Planung vom ${new Date().toLocaleDateString('de-DE')}. Lage: ${t.demo ? 'Beispielgelände' : `UTM-Zone ${t.zone || '?'}, Start ${num(t.x0 + D.x[0], 0)} / ${num(t.y0 + D.y[0], 0)}`}.`),
+      table(['Länge', 'Höhenunterschied', 'Gefälle', 'Auftrag', 'Abtrag', 'Baufläche', 'Oberboden (15 cm)'], [[num(D.length, 0) + ' m', num(D.z[0] - D.z[D.n - 1]) + ' m', num((D.z[0] - D.z[D.n - 1]) / D.length * 100) + ' %', num(SEC.fill) + ' m³', num(SEC.cut) + ' m³', num(SEC.dug, 0) + ' m²', num(SEC.dug * 0.15) + ' m³']]),
+      h('Lageplan'), map, p([t.online && t.online.credit, mapImg && t.map && Maps.BASE[t.map.key].credit].filter(Boolean).join(', ') || 'Ohne Kartengrundlage.'), h('Längsprofil und Tempo'), prof, h('Sprünge'), ...(jumps.length ? jumps : [p('Keine.')]),
+      h('Kurven'), cs.length ? table(['Station', 'Richtung', 'Radius', 'Tempo', 'Schräglage'], cs.map(c => [`${num(c.from, 0)}–${num(c.to, 0)} m`, c.side, num(c.r) + ' m', kmh(c.v), num(c.bank, 0) + '°'])) : p('Keine Kurve unter 15 m Radius.'),
+      h('Wasser'), !wet ? p('Nicht berechnet, weil ein Geländemodell fehlt.') : wet.cross.length + wet.sinks.length ? table(['Station', 'Art', 'Größe', 'Vorschlag'], [...wet.cross.map(c => { const q = T.pipe(c.area, P.rain ?? 100); return [num(c.s, 0) + ' m', 'Wasserlauf', `${num(c.area, 0)} m², ${num(q.q * 1000, 0)} l/s`, q.dn ? `Rohr DN ${q.dn}` : 'Brücke oder Furt']; }), ...wet.sinks.map(c => [num(c.s, 0) + ' m', 'Senke', num(c.depth, 1) + ' m tief', 'Ableitung'])]) : p('Keine Auffälligkeiten.'),
+      h('Annahmen'), p(`Fahrer mit Rad ${num(r.mass, 0)} kg, Rollwiderstand ${num(r.crr, 3)}, cwA ${num(r.cda, 2)} m², Starttempo ${kmh(r.v0)}, Höchsttempo ${kmh(r.vmax)}, Tretleistung ${num(r.power || 0, 0)} W, Fallhöhe höchstens ${num(P.maxEfh)} m, Breite ${num(P.width)} m, Böschung 1:1,25, Starkregen ${num(P.rain ?? 100, 0)} mm/h. Gelände: ${t.demo ? 'erfunden' : t.online ? `${t.online.name}, etwa ${num(t.online.res)} m Auflösung` : t.coarse ? 'grobe GPS-Höhen' : 'eigenes Geländemodell'}.`),
+      p('Rechnerische Planungshilfe mit vereinfachter Physik. Sie ersetzt keine Prüfung vor Ort, kein Gutachten und keine Genehmigung.'));
+    if (theme) root.dataset.theme = theme; else delete root.dataset.theme;
+    ({ sel, cursor, waterOn } = old); Object.assign(cam, old.cam); setView(old.view); await Promise.all([...$('report').querySelectorAll('img')].map(i => i.decode().catch(() => {}))); window.print();
   };
   $('blank').onclick = () => { remember(); P.points = []; P.features = []; P.measured = []; sel = -1; cursor = null; update(); setView('map'); setMode('draw'); };
 

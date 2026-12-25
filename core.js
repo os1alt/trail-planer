@@ -116,7 +116,8 @@
 
   // ---------- Linie ----------
   // Zentripetale Catmull-Rom-Kurve durch die Stützpunkte, gleichmäßig nach DS abgetastet.
-  function alignment(pts) {
+  // ease: Länge der weichen Übergänge in m. Mittelt die Lage, dadurch ändert sich der Kurvenradius allmählich statt schlagartig.
+  function alignment(pts, ease = 0) {
     const p = pts.filter((q, i) => !i || Math.hypot(q.x - pts[i - 1].x, q.y - pts[i - 1].y) > 0.05);
     if (p.length < 2) return null;
     const ext = (a, b) => ({ x: 2 * a.x - b.x, y: 2 * a.y - b.y });
@@ -133,6 +134,12 @@
         raw.push(L(L(A1, A2, 0, t2, t), L(A2, A3, t1, t3, t), t1, t2, t));
       }
     }
+    const a = resample(raw);
+    if (!a || !(ease > 0)) return a;
+    const sx = smooth(a.x, ease), sy = smooth(a.y, ease);
+    return resample(sx.map((x, i) => ({ x, y: sy[i] })));
+  }
+  function resample(raw) {
     const x = [raw[0].x], y = [raw[0].y];
     let acc = 0;
     for (let i = 1; i < raw.length; i++) {
@@ -163,9 +170,9 @@
   // Höhen und Winkel gelten relativ zur geglätteten Grundlinie. s = Station der Absprungkante.
   const TYPES = { table: 'Table', double: 'Double', drop: 'Drop', roller: 'Roller' };
   const DEFAULTS = {
-    table: { h: 1.0, angle: 28, gap: 4, hl: 1.0, landing: 24 },
-    double: { h: 1.0, angle: 28, gap: 4, hl: 1.0, landing: 24 },
-    drop: { h: 0.9, angle: 0, gap: 2.5, hl: 0.5, landing: 20 },
+    table: { h: 1.0, angle: 22, gap: 4, hl: 1.4, landing: 24 },
+    double: { h: 1.0, angle: 22, gap: 4, hl: 1.4, landing: 24 },
+    drop: { h: 0.9, angle: 0, gap: 2.5, hl: 0.8, landing: 20 },
     roller: { h: 0.5, gap: 5 },
   };
 
@@ -187,13 +194,36 @@
     };
   }
 
+  // Landung nach der Flugbahn: Die Fläche liegt überall so, dass jede Sprungweite mit derselben Fallhöhe f.soft aufkommt.
+  // Aus Absprungkante und Winkel folgt für jeden Landepunkt Tempo und Flugrichtung, daraus die nötige Neigung.
+  function adapted(f, base, i0) {
+    const sh = shape(f), zb = t => { const q = (i0 + t / DS), i = Math.floor(q); return base[i] + (base[i + 1] - base[i]) * (q - i); };
+    const lip = base[i0] + f.h, ta = (base[i0 + 1] - base[i0 - 1]) / (2 * DS) + Math.tan(rad(f.angle)), dx = 0.05, off = [];
+    let x = f.gap, y = zb(x) + f.hl - lip, foot = 0, m = 0;
+    for (;; x += dx) {
+      const o = y - zb(x) + lip, D = x * ta - y;
+      if (!Number.isFinite(o) || D <= 0 || o > f.hl * 1.5 || x > f.gap + 30) return null;
+      off.push(o);
+      const v2 = G * x * x * (1 + ta * ta) / (2 * D) - 2 * G * y, dir = Math.atan(2 * y / x - ta) + Math.asin(Math.min(1, Math.sqrt(2 * G * f.soft / v2)));
+      const slope = Math.max(-1, Math.tan(dir)); m = (zb(x + dx) - zb(x)) / dx - slope; // Gefälle gegenüber der Grundlinie
+      if (m > 0.05 && o <= Math.min(f.hl * 0.5, m * m * 2.5)) { foot = o; break; }     // Auslauf mit etwa 5 m Radius
+      y += slope * dx;
+    }
+    const zone = x - f.gap, runout = 2 * foot / m, end = x + runout;
+    return { ...sh, to: end, straight: zone, steep: deg(Math.atan(m)), at: t => {
+      if (t < f.gap - 1e-6) return sh.at(t);
+      if (t >= x) return foot * Math.max(0, (end - t) / runout) ** 2;
+      const q = (t - f.gap) / dx, i = Math.min(Math.floor(q + 1e-9), off.length - 2); return off[i] + (off[i + 1] - off[i]) * (q - i);
+    } };
+  }
+
   function design(p) {
-    const a = alignment(p.points);
+    const a = alignment(p.points, p.ease);
     if (!a) return null;
     const ground = a.x.map((x, i) => heightAt(p.terrain, x, a.y[i]));
     const base = smooth(ground, p.smoothing), off = new Float64Array(a.n), length = (a.n - 1) * DS;
     const feats = p.features.map((f, idx) => {
-      const sh = shape(f), i0 = Math.round(f.s / DS), s = i0 * DS;
+      const i0 = Math.round(f.s / DS), s = i0 * DS, own = f.soft > 0 && f.type !== 'roller' && i0 > 0 && i0 < a.n - 1 ? adapted(f, base, i0) : null, sh = own || shape(f);
       const from = s + sh.from, to = s + sh.to, fits = from >= 0 && to <= length;
       if (fits) for (let i = Math.ceil(from / DS); i <= to / DS; i++) { const o = sh.at((i - i0) * DS); if (Math.abs(o) > Math.abs(off[i])) off[i] = o; }
       return { idx, f, sh, i0, s, from, to, fits };
@@ -308,7 +338,7 @@
 
   function sections(p, d, step = 0.3, bank = 1.25, tilt = null) { // Böschung 1:1,25
     const every = Math.max(1, Math.round(step / DS)), du = 0.25, half = p.width / 2, reach = Math.ceil((half + 5) / du), list = [];
-    let cut = 0, fill = 0;
+    let cut = 0, fill = 0, dug = 0;
     const idx = []; for (let i = 0; i < d.n; i += every) idx.push(i);
     for (const i of idx) {
       const a = Math.max(0, i - 2), b = Math.min(d.n - 1, i + 2), l = Math.hypot(d.x[b] - d.x[a], d.y[b] - d.y[a]) || 1;
@@ -319,11 +349,12 @@
         const zz = e === 0 ? k : k > g ? Math.max(g, k - e / bank) : Math.min(g, k + e / bank);
         const area = (zz - g) * du * every * DS;
         area > 0 ? fill += area : cut -= area;
+        if (e === 0 || Math.abs(zz - g) > 0.05) dug += du * every * DS;
         pts.push({ u, x, y, z: zz, g });
       }
       list.push({ s: i * DS, i, nx, ny, pts });
     }
-    return { list, cut, fill, half };
+    return { list, cut, fill, half, dug };
   }
 
   // ---------- Wasser ----------
@@ -348,6 +379,28 @@
     for (let i = n - 1; i >= 0; i--) if (to[order[i]] >= 0) acc[to[order[i]]] += acc[order[i]];
     return { nx, ny, cell, acc, to };
   }
+  // Topografische Erosionsgefahr (Sediment-Transport-Index): viel Zufluss auf steilem Hang. Boden, Bewuchs und Regen fehlen.
+  function erosion(t, w) {
+    const o = new Float32Array(w.acc.length), h = (i, j) => heightAt(t, clamp(i, 0, w.nx - 1) * w.cell, clamp(j, 0, w.ny - 1) * w.cell);
+    for (let j = 0; j < w.ny; j++) for (let i = 0; i < w.nx; i++) { const g = Math.hypot(h(i + 1, j) - h(i - 1, j), h(i, j + 1) - h(i, j - 1)) / (2 * w.cell), k = j * w.nx + i; o[k] = (w.acc[k] / w.cell / 22.13) ** 0.6 * (g / Math.hypot(1, g) / 0.0896) ** 1.3; }
+    return o;
+  }
+  // Abschnitte, in denen Wasser den Trail entlangläuft: steiler als 15 % oder steiler als der halbe Hang (Halbe-Hang-Regel)
+  function steepParts(d, t) {
+    const out = []; let cur = null;
+    for (let i = 15; i < d.n - 15; i += 5) {
+      const g = Math.abs(d.base[i + 15] - d.base[i - 15]) / (30 * DS), x = d.x[i], y = d.y[i], hill = Math.hypot(heightAt(t, x + 2, y) - heightAt(t, x - 2, y), heightAt(t, x, y + 2) - heightAt(t, x, y - 2)) / 4;
+      if (!(g > 0.15 || (g > 0.08 && g > hill / 2))) continue;
+      const s = i * DS; if (cur && s - cur.to < 5) { cur.to = s; cur.grade = Math.max(cur.grade, g); } else out.push(cur = { from: s, to: s, grade: g });
+    }
+    return out.filter(c => c.to - c.from >= 5);
+  }
+  // Rohrdurchmesser in mm: Abfluss nach Fließzeitverfahren (Wald, Beiwert 0,3), Wellrohr nach Manning, 3 % Gefälle, voll gefüllt
+  function pipe(area, rain) {
+    const q = 0.3 * rain / 3.6e6 * area, D = (q * 0.024 * 4 ** (5 / 3) / (Math.PI * Math.sqrt(0.03))) ** (3 / 8) * 1000;
+    return { q, dn: [300, 400, 500, 600, 800, 1000].find(n => n >= D) || null };
+  }
+
   // Stellen, an denen ein Fließweg die Linie kreuzt, und Senken im geplanten Längsprofil
   function wetSpots(d, w, min) {
     const cross = [], sinks = []; let cur = null;
@@ -397,6 +450,6 @@
     return best && { v0: Math.round(v0 * 10) / 10, crr: best.crr, rms: Math.sqrt(best.e) };
   }
 
-  root.Trail = { mergeGrids, calibrate, G, DS, TYPES, DEFAULTS, heightAt, parseTerrain, demoTerrain, alignment, shape, design, zAt, flight, verdict, speedWindow, simulate, radiusAt, corners, banking, water, wetSpots, sections, fitGap, clamp };
+  root.Trail = { mergeGrids, calibrate, G, DS, TYPES, DEFAULTS, heightAt, parseTerrain, demoTerrain, alignment, shape, design, zAt, flight, verdict, speedWindow, simulate, radiusAt, corners, banking, water, erosion, steepParts, pipe, wetSpots, sections, fitGap, clamp };
   if (typeof module !== 'undefined') module.exports = root.Trail;
 })(typeof window !== 'undefined' ? window : globalThis);

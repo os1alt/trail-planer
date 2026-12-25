@@ -86,3 +86,25 @@ test('Wasser: sammelt sich im Tal, Senken laufen über, Masse bleibt erhalten', 
   const d = T.design(proj({ terrain: t, points: [{ x: 5, y: 15 }, { x: 55, y: 15 }] })), s = T.wetSpots(d, w, 500);
   assert.equal(s.cross.length, 1); near(s.cross[0].s, 25, 1.5); assert.equal(s.sinks.length, 1); near(s.sinks[0].s, 25, 1);
 });
+test('Landung nach Flugbahn: gleiche Fallhöhe bei verschiedenen Tempi, größeres Tempofenster', () => {
+  const f = { type: 'table', s: 100, h: 1.2, angle: 28, gap: 6, hl: 1.2, landing: 24 };
+  for (const grade of [0, 0.12]) {
+    const a = proj({ grade, features: [{ ...f, soft: 0.3 }] }), d = T.design(a), ft = d.feats[0]; assert.ok(ft.sh.steep, 'angepasst'); let n = 0;
+    for (let v = 5; v < 13; v += 0.02) { const q = T.flight(d, ft, v, a.rider); if (q.dist > f.gap + 0.3 && q.dist < f.gap + ft.sh.straight - 0.3) { n++; near(q.efh, 0.3, 0.04, `v=${v}`); } }
+    assert.ok(n >= 10, String(n));
+    const s = T.design(proj({ grade, features: [f] })), w = (x, e) => { const q = T.speedWindow(x, x.feats[0], a.rider, e); return q ? q.hi - q.lo : 0; };
+    assert.ok(w(d, 1) > w(s, 1) * 1.5, `${w(d, 1)} gegen ${w(s, 1)}`);
+  }
+});
+test('Weiche Übergänge: Lage bleibt, Radius ändert sich langsamer', () => {
+  const pts = []; for (let x = 0; x <= 30; x += 3) pts.push({ x, y: 5 }); for (let w = 0.35; w < 2; w += 0.35) pts.push({ x: 30 + 8 * Math.sin(w), y: 13 - 8 * Math.cos(w) }); // Gerade, dann Bogen mit 8 m
+  const a = T.alignment(pts), b = T.alignment(pts, 4);
+  const jerk = l => { let m = 0; for (let i = 20; i < l.n - 25; i++) m = Math.max(m, Math.abs(1 / T.radiusAt(l, i + 5) - 1 / T.radiusAt(l, i))); return m; };
+  assert.ok(jerk(b) < jerk(a) * 0.7, `${jerk(b)} ${jerk(a)}`); near(b.x[0], 0, 0.01); near(b.x[b.n - 1], pts[pts.length - 1].x, 0.15);
+  let far = 0; for (let i = 0; i < b.n; i++) { let m = 9; for (let k = 0; k < a.n; k++) m = Math.min(m, Math.hypot(a.x[k] - b.x[i], a.y[k] - b.y[i])); far = Math.max(far, m); } assert.ok(far < 0.4, String(far));
+});
+test('Rohrgröße und steile Abschnitte', () => {
+  assert.equal(T.pipe(700, 100).dn, 300); near(T.pipe(26511, 100).q, 0.221, 0.001); assert.equal(T.pipe(26511, 100).dn, 500); assert.equal(T.pipe(1e7, 100).dn, null);
+  const p = proj({ grade: 0.2 }), s = T.steepParts(T.design(p), p.terrain); assert.equal(s.length, 1); near(s[0].grade, 0.2, 0.001);
+  const q = proj({ grade: 0.05 }); assert.equal(T.steepParts(T.design(q), q.terrain).length, 0);
+});

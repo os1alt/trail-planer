@@ -19,8 +19,10 @@ Dann `http://localhost:8000` öffnen.
 3. **Linie korrigieren:** Punkte ziehen, einfügen, löschen.
 4. **Sprünge setzen:** Table, Double, Drop oder Roller mit gemessenen Maßen. „Weite ans Tempo anpassen“ sucht die passende Länge.
 5. **Abgleichen:** „Reibung an GPS-Tempo anpassen“ stellt den Rollwiderstand nach der gemessenen Fahrt ein.
-6. **Exportieren:** Projektdatei (JSON), Absteckliste (CSV), Route mit Wegpunkten fürs Handy (GPX), Achse und Ränder (DXF), 3D-Modell (OBJ).
+6. **Exportieren:** Projektdatei (JSON), Absteckliste (CSV), Route mit Wegpunkten fürs Handy (GPX), Achse und Ränder (DXF), Achse, Profil und Oberfläche für Baumaschinen (LandXML 1.2), 3D-Modell (OBJ). „Planmappe drucken“ erzeugt einen Bericht, den der Druckdialog als PDF sichert.
 7. **Prüfen:** Fahrersicht in 3D, Querschnitt an jeder Stelle, Wasserläufe und Senken.
+
+„Knapp“ heißt: Der Sprung klappt nur in einem Bereich von weniger als 4 km/h. Höhere Landung, flacherer Absprung oder kürzere Weite schaffen mehr Spielraum.
 
 ## Online-Karten
 
@@ -41,6 +43,10 @@ Beim Laden erfahren diese Dienste, welche Gegend du ansiehst. Die GPX-Datei selb
 - Höhen und Winkel der Bauwerke gelten relativ zur geglätteten Grundlinie, nicht zur Waagerechten.
 - Erdmassen aus Querprofilen mit Anliegern und Böschung 1:1,25, ohne Auflockerung oder Verdichtung.
 - Anlieger: nötige Schräglage beim berechneten Tempo minus 15°, begrenzt durch die Vorgabe. Auf Sprüngen bleibt die Bahn eben.
+- Landung nach Flugbahn: Die Fläche folgt so der Flugrichtung, dass jede Weite in der Landezone mit derselben Fallhöhe aufkommt (Vorgabe 0,3 m, das gibt mehr Tempo-Spielraum als 0,1 m, ohne Luftwiderstand hergeleitet). Darunter folgt ein Auslauf mit etwa 5 m Radius.
+- Weiche Kurvenübergänge: gleitende Mittelung der Lage, keine echten Klothoiden.
+- Rohre: Fließzeitverfahren mit Abflussbeiwert 0,3, Wellrohr nach Manning mit 3 % Gefälle, mindestens DN 300.
+- Erosion: Sediment-Transport-Index aus Zufluss und Hangneigung. Steile Abschnitte: über 15 % oder über der halben Hangneigung.
 - Wasser: D8-Fließwege mit Priority-Flood auf dem heutigen Gelände, ab 500 m² Einzugsgebiet. Zuflüsse von außerhalb des geladenen Ausschnitts, Boden und Regenmenge fehlen.
 
 Die Ergebnisse sind eine Planungshilfe und ersetzen keine Prüfung vor Ort.
