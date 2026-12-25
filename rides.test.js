@@ -27,3 +27,12 @@ test('Ausschnitt schneidet Fahrten in Teilstücke', () => {
   const pts = []; for (let i = 0; i < 100; i++) pts.push({ lat: LAT, lon: LON + (i < 50 ? i : 100 - i) * 1e-4, ele: 300, t: 1.7e9 + i }); const p = R.pack({ name: 'Hin und zurück', pts });
   const c = R.clip(p, { w: LON - 1, e: LON + 30.5e-4, s: LAT - 1, n: LAT + 1 }, 50); assert.equal(c.length, 2); near(c[0].len, 30 * 1e-4 * 111200 * Math.cos(50.04 * Math.PI / 180), 12); near(c[1].pts[1].t - c[1].pts[0].t, 1, 0.01);
 });
+test('Segment aus langer Tour: richtiger Durchgang, Richtung, Länge', () => {
+  const pts = [], add = (x, y) => pts.push({ lat: LAT + y / 111200, lon: LON + x / (111200 * Math.cos(LAT * Math.PI / 180)), ele: 300, t: pts.length }); // Meter
+  for (let i = 0; i < 2000; i++) add(-10000 + i * 5, 0); for (let i = 0; i <= 200; i++) add(i * 5, 0); // Anfahrt, dann Trail 0..1000 m
+  for (let i = 1; i < 60; i++) add(1000, i * 10); for (let i = 0; i < 100; i++) add(1000 - i * 10, 600); for (let i = 60; i > 0; i--) add(0, i * 10); // außen herum zurück
+  for (let i = 0; i <= 200; i++) add(i * 5, 1); const r = R.pack({ name: 'x', pts }), at = x => ({ lat: LAT, lon: LON + x / (111200 * Math.cos(LAT * Math.PI / 180)) });
+  const b = R.between(r, at(100), at(800)); near(b.len, 700, 12); assert.ok(b.j > b.i); assert.equal(R.part(r, b.i, b.j).pts.length, b.j - b.i + 1);
+  const back = R.between(r, at(800), at(100)); assert.ok(!back || back.len > 1500); assert.equal(R.between(r, at(100), at(800), 25, 500), null); assert.equal(R.between(r, at(100), { lat: LAT + 1, lon: LON }), null);
+  near(R.nearest([r], { lat: LAT + 8 / 111200, lon: at(300).lon }, 30).lat, LAT, 2e-5); assert.equal(R.nearest([r], { lat: LAT + 0.01, lon: LON }, 30), null);
+});

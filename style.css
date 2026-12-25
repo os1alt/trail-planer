@@ -102,3 +102,5 @@ main{height:auto;flex:1;min-height:0;grid-template-rows:minmax(0,1fr);grid-templ
 .mini{border:0;padding:0}.mini summary{font-size:14px;font-weight:400;padding:6px 0;color:var(--soft);text-decoration:underline}#rideInfo{margin:8px 0}#rideInfo:empty{display:none}
 .check[hidden]{display:none!important}
 #sharp{white-space:normal;max-width:calc(100% - 24px)}
+#segs div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;margin-top:6px}#segs button{justify-content:flex-start;text-align:left;flex-wrap:wrap;column-gap:8px}#segs small{width:100%;font-size:14px;font-weight:400}#segs .x{font-size:14px}
+#segName{width:100%;font:inherit;font-size:16px;min-height:44px;padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);margin:4px 0 10px}#names .seg{color:#7af0ff}

@@ -93,6 +93,24 @@
     for (let i = 0; i < r.n; i++) { const lat = r.lat[i] / 1e7, lon = r.lon[i] / 1e7; if (lat < b.s || lat > b.n || lon < b.w || lon > b.e) { close(); continue; } const p = { lat, lon, ele: r.ele[i], t: r.t0 + r.dt[i] }; if (cur) { const l = cur[cur.length - 1]; len += Math.hypot((lon - l.lon) * kx, (lat - l.lat) * 111200); } else cur = []; cur.push(p); }
     close(); return out;
   }
-  root.Rides = { zipEntries, zipRead, parseFit, parseTcx, parse, isTrack, titles, fromZip, pack, clip };
+  // Nächster Punkt aller Fahrten zu p = { lat, lon }, höchstens tol Meter entfernt
+  function nearest(rides, p, tol) {
+    const kx = 111200 * Math.cos(p.lat * Math.PI / 180), la = p.lat * 1e7, lo = p.lon * 1e7, w = tol / kx * 1e7, h = tol / 111200 * 1e7; let best = null, m = tol;
+    for (const r of rides) for (let i = 0; i < r.n; i++) if (Math.abs(r.lat[i] - la) < h && Math.abs(r.lon[i] - lo) < w) { const d = Math.hypot((r.lon[i] - lo) * kx, (r.lat[i] - la) * 111200) / 1e7; if (d < m) { m = d; best = { lat: r.lat[i] / 1e7, lon: r.lon[i] / 1e7 }; } }
+    return best;
+  }
+  // Kürzestes Stück einer Fahrt von a nach b. Wer den Trail mehrmals fährt, liefert den kürzesten Durchgang.
+  function between(r, a, b, tol = 25, max = 5000) {
+    const kx = 111200 * Math.cos(a.lat * Math.PI / 180), dist = (i, p) => Math.hypot((r.lon[i] / 1e7 - p.lon) * kx, (r.lat[i] / 1e7 - p.lat) * 111200); let best = null, s = -1, sd = tol, len = 0, e = -1, ed = tol, el = 0;
+    const done = () => { if (e >= 0 && el >= 30 && el <= max && (!best || el < best.len)) best = { i: s, j: e, len: el }; e = -1; ed = tol; };
+    for (let i = 0; i < r.n; i++) {
+      if (s >= 0 && i > s) len += Math.hypot((r.lon[i] - r.lon[i - 1]) * kx, (r.lat[i] - r.lat[i - 1]) * 111200) / 1e7;
+      const da = dist(i, a); if (da < tol) { if (len > 2 * tol + 30 || s < 0) { done(); s = i; sd = da; len = 0; } else if (da < sd) { s = i; sd = da; len = 0; } } // Start neu setzen, wenn die Fahrt wieder vorbeikommt
+      if (s >= 0 && i > s) { const db = dist(i, b); if (db < ed) { ed = db; e = i; el = len; } else if (e >= 0 && db > 3 * tol) { done(); s = -1; sd = tol; len = 0; } }
+    }
+    done(); return best;
+  }
+  const part = (r, i, j) => { const pts = []; for (let k = i; k <= j; k++) pts.push({ lat: r.lat[k] / 1e7, lon: r.lon[k] / 1e7, ele: r.ele[k], t: r.t0 + r.dt[k] }); return { name: r.name, pts }; };
+  root.Rides = { zipEntries, zipRead, parseFit, parseTcx, parse, isTrack, titles, fromZip, pack, clip, nearest, between, part };
   if (typeof module !== 'undefined') module.exports = root.Rides;
 })(typeof window !== 'undefined' ? window : globalThis);
