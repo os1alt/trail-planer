@@ -15,7 +15,7 @@ Dann `http://localhost:8000` öffnen.
 ## Ablauf
 
 1. **GPX laden:** eine oder mehrere Fahrten. Anfang und Ende kürzen, Leitfahrt wählen, übernehmen. Fahrten in gleicher Richtung werden gemittelt, der Rückweg nicht. Das passende Gelände lädt der Planer dabei aus dem Internet.
-2. **Oder Gegend laden:** Ort oder Koordinaten eingeben und die Linie selbst zeichnen. Wer ein eigenes Geländemodell hat, lädt es als `.asc` oder `.xyz` in UTM-Koordinaten (mehrere Kacheln möglich, ohne Zonen-Prefix wird Zone 32 angenommen, bis eine GPX-Fahrt etwas anderes zeigt).
+2. **Oder Gegend laden:** Ort oder Koordinaten eingeben und die Linie selbst zeichnen, auf der Karte oder direkt im 3D-Gelände. „Umkreis 20 km“ zeigt die ganze Gegend in 3D, ein Tipp auf eine Stelle lädt dort das feine Gelände. Mit dem Ort im Link (`…/trail-planer/#Musterstadt`) startet der Planer direkt in dieser Übersicht. Wer ein eigenes Geländemodell hat, lädt es als `.asc` oder `.xyz` in UTM-Koordinaten (mehrere Kacheln möglich, ohne Zonen-Prefix wird Zone 32 angenommen, bis eine GPX-Fahrt etwas anderes zeigt).
 3. **Linie korrigieren:** Punkte ziehen, einfügen, löschen.
 4. **Sprünge setzen:** Table, Double, Drop oder Roller mit gemessenen Maßen. „Weite ans Tempo anpassen“ sucht die passende Länge.
 5. **Abgleichen:** „Reibung an GPS-Tempo anpassen“ stellt den Rollwiderstand nach der gemessenen Fahrt ein.
@@ -31,6 +31,7 @@ Dann `http://localhost:8000` öffnen.
 | [Mapterhorn](https://mapterhorn.com) | Höhen | je nach Gegend bis etwa 1 m, sonst gröber. Die Auflösung steht im Planer. |
 | [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) | Ersatz für Höhen | zu grob für die Sprungplanung |
 | [OpenStreetMap](https://www.openstreetmap.org/copyright) | Kartenbild, Ortssuche | nur über einen Server |
+| [Geobasis NRW](https://www.bezreg-koeln.nrw.de/geobasis-nrw) | Luftbild und topografische Karte | nur NRW, dort voreingestellt |
 | [basemap.de](https://basemap.de) | Kartenbild | nur Deutschland, wird in der Projektdatei mitgespeichert |
 
 Beim Laden erfahren diese Dienste, welche Gegend du ansiehst. Die GPX-Datei selbst verlässt den Browser nicht, Strecken werden nur dort gespeichert. Ist nichts erreichbar, nimmt der Planer GPS-Höhen. Das reicht zum Ausprobieren, nicht zum Bauen.

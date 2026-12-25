@@ -16,11 +16,11 @@
 <main>
   <section class="stage">
     <div class="tools">
-      <div class="seg" id="views"><button data-view="map">Karte</button><button data-view="gl">3D</button></div>
+      <div class="seg" id="views"><button data-view="gl">3D</button><button data-view="map">Karte</button></div>
       <div class="seg" id="modes" aria-label="Werkzeug">
         <button data-mode="move">Verschieben</button><button data-mode="draw">Weiterzeichnen</button><button data-mode="add">Punkt einfügen</button><button data-mode="del">Punkt löschen</button>
       </div>
-      <button id="water" aria-pressed="false">Wasser</button><button id="pov" aria-pressed="false" hidden>Fahrersicht</button><button id="fit">Einpassen</button><button id="play" class="main">Fahrt abspielen</button>
+      <button id="water" aria-pressed="false">Wasser</button><button id="pov" aria-pressed="false" hidden>Fahrersicht</button><button id="back" hidden>Zurück zum Trail</button><button id="fit">Einpassen</button><button id="play" class="main">Fahrt abspielen</button>
     </div>
     <div id="view"><canvas id="map" aria-label="Karte des Trails"></canvas><canvas id="gl" aria-label="3D-Ansicht" hidden></canvas><div id="tags"></div><p id="speed" hidden></p><p id="hint"></p><p id="credit"></p></div>
     <canvas id="chart" aria-label="Längsprofil mit Tempo"></canvas>
@@ -29,7 +29,7 @@
   <aside>
     <details open><summary>Fahrten und Gelände</summary>
       <div class="row"><label class="btn main">GPX laden<input id="fGpx" type="file" multiple></label><label class="btn">Eigenes Gelände laden<input id="fTerrain" type="file" multiple></label></div>
-      <div id="place"><label for="q">Oder Gegend laden: Ort oder Koordinaten</label><div class="row"><input id="q" type="search" placeholder="50.123, 9.456" autocomplete="off"><select id="size" aria-label="Kantenlänge"><option value="400">400 m</option><option value="800" selected>800 m</option><option value="1500">1,5 km</option></select><button id="go" type="button">Laden</button></div></div>
+      <div id="place"><label for="q">Oder Gegend laden: Ort oder Koordinaten</label><div class="row"><input id="q" type="search" placeholder="50.123, 9.456" autocomplete="off"><select id="size" aria-label="Kantenlänge"><option value="400">400 m</option><option value="800" selected>800 m</option><option value="1500">1,5 km</option></select><button id="go" type="button">Laden</button><button id="around" type="button">Umkreis 20 km</button></div></div>
       <div id="hits"></div>
       <label class="pick" for="base">Kartenbild <select id="base"></select></label>
       <p id="offlineInfo" hidden>In dieser Ansicht sind Online-Karten gesperrt. GPX-Fahrten bekommen hier nur grobe GPS-Höhen. Für Karte und genaues Gelände: Strecke am PC in der lokalen Version laden, dort die Projektdatei sichern und sie hier unter „Speichern und Export“ öffnen.</p>

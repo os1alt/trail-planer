@@ -76,3 +76,5 @@ body>*{display:none!important}body>#report{display:block!important}
 #report img{display:block;max-width:100%}#report .big{max-height:120mm;margin:auto}#report .jump{width:100%}
 #report table{width:100%;border-collapse:collapse;font-size:9pt}#report th,#report td{border:1px solid #999;padding:3pt 4pt;text-align:left}
 }
+.overview :is(#modes,#water,#pov,#play){display:none}
+@media screen and (max-width:900px){.tools{flex-wrap:nowrap;overflow-x:auto;padding:8px}.tools>*,.tools button{flex:none}.tools .seg{flex-wrap:nowrap}#play{order:-1}#view{height:60vh}}

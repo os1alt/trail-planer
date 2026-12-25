@@ -20,3 +20,9 @@ test('Höhen landen an der richtigen Stelle, auch über Kachelgrenzen und mit gr
 test('Koordinaten erkennen', async () => {
   assert.deepEqual((await M.find('50.1, 9.2')).map(p => [p.lat, p.lon]), [[50.1, 9.2]]); assert.deepEqual((await M.find('50,1 9,2')).map(p => [p.lat, p.lon]), [[50.1, 9.2]]);
 });
+test('NRW-Dienste: Gebiet und Bildausschnitt', () => {
+  const a = { nx: 401, ny: 401, cell: 1, x0: 467000, y0: 5671000, zone: 32 };
+  assert.ok(M.covers('nrwdop', a)); assert.ok(M.covers('osm', a)); assert.ok(M.covers('nrwdop', { ...a, x0: 32467000 }));
+  assert.ok(!M.covers('nrwdop', { ...a, y0: 5564000 })); assert.ok(!M.covers('nrwdop', { ...a, zone: 33 }));
+  assert.match(M.wmsUrl(M.BASE.nrwdop, { ...a, x0: 32467000 }, 2048), /CRS=EPSG:25832&BBOX=467000,5671000,467400,5671400&/);
+});

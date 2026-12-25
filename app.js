@@ -9,6 +9,7 @@
   const VERDICT = { ok: 'passt', short: 'zu kurz', long: 'zu weit', hard: 'harte Landung' };
 
   let P, D = null, S = null, slow = null, fast = null, SEC = null, windows = new Map(), measured = [];
+  let stash = null; // Projekt, während die Übersicht offen ist
   let TILT = [], waterOn = false, pov = false;
   let sel = -1, mode = 'move', view = 'map', cursor = null, rideT = null, glv = null, glDirty = true, glFresh = true;
   const past = [], future = [];
@@ -26,7 +27,7 @@
   const restore = s => { P = { ...JSON.parse(s.json), terrain: s.terrain }; };
   function remember() { past.push(snap()); if (past.length > 100) past.shift(); future.length = 0; }
   function step(from, to) {
-    if (!from.length) return;
+    if (stash) return closeOverview(); if (!from.length) return;
     to.push(snap()); const t = P.terrain; restore(from.pop()); sel = -1; if (P.terrain !== t) terrainChanged(); update();
   }
 
@@ -34,11 +35,13 @@
   const db = new Promise(res => { try { const r = indexedDB.open('trail-planer', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch { res(null); } });
   let savedTerrain = null, saveTimer = 0, saveFailed = false;
   function save() {
+    if (stash) return; // Übersicht nicht über das Projekt speichern
     clearTimeout(saveTimer);
     saveTimer = setTimeout(async () => {
       const d = await db, fail = () => { if (!saveFailed) { saveFailed = true; note('Automatisches Speichern klappt in diesem Browser nicht. Sichere bitte die Projektdatei.'); } };
       if (!d) return fail();
       try {
+        if (stash) return;
         const tx = d.transaction('kv', 'readwrite'), st = tx.objectStore('kv'), t = P.terrain;
         if (savedTerrain !== t) st.put(t, 'terrain');
         st.put({ ...P, terrain: null }, 'project');
@@ -124,20 +127,22 @@
     requestAnimationFrame(fitView);
   }
   // ---------- Online-Karten ----------
-  let mapImg = null, mapJob = 0;
+  let mapImg = null, mapFlat = false, mapJob = 0;
   // Das Kartenbild hängt am Gelände (t.map), damit es bei „Rückgängig“ zum Gelände passt
   async function loadMap() {
-    const t = P.terrain, job = ++mapJob, m = t.map; mapImg = null; glDirty = true; credit(); $('base').value = m ? m.key : ''; $('base').disabled = !t.zone || !!t.demo;
-    if (glv) glv.setMap(null); paint(); if (!m) return;
+    const t = P.terrain, job = ++mapJob, m = t.map; mapImg = null; mapFlat = false; glDirty = true; credit(); $('base').value = m ? m.key : ''; $('base').disabled = !t.zone || !!t.demo;
+    for (const o of $('base').options) o.disabled = !!o.value && !Maps.covers(o.value, t);
+    texture(); paint(); if (!m) return;
     $('credit').hidden = false; $('credit').append(' Kartenbild lädt …');
     try {
       let c;
       if (m.url) { const i = new Image(); i.src = m.url; await i.decode(); c = el('canvas', { width: 2048, height: 2048 }); c.getContext('2d').drawImage(i, 0, 0, 2048, 2048); }
-      else { const r = await Maps.basemap(t, m.key); c = r.canvas; if (r.failed) note('Einige Kartenkacheln fehlen. Wähle das Kartenbild erneut, um sie nachzuladen.'); else if (Maps.BASE[m.key].embed) { m.url = c.toDataURL('image/jpeg', 0.85); savedTerrain = null; save(); } }
+      else { const r = await Maps.basemap(t, m.key); c = r.canvas; if (job !== mapJob) return; mapFlat = !!r.flat; if (mapFlat) note('Dieses Kartenbild erlaubt der Server nur auf der 2D-Karte. In 3D siehst du das Relief.'); if (r.failed) note('Einige Kartenkacheln fehlen. Wähle das Kartenbild erneut, um sie nachzuladen.'); else if (Maps.BASE[m.key].embed) { m.url = c.toDataURL('image/jpeg', 0.85); savedTerrain = null; save(); } }
       if (job !== mapJob) return;
-      mapImg = c; if (glv) glv.setMap(c); glDirty = true; credit(); paint();
+      mapImg = c; texture(); credit(); paint();
     } catch (e) {
       if (job !== mapJob) return;
+      if (Maps.BASE[m.key].wms) { t.map = otherMap(); savedTerrain = null; save(); note(`${Maps.BASE[m.key].name} ist gerade nicht erreichbar. Stattdessen siehst du ${Maps.BASE[t.map.key].name}.`); return loadMap(); }
       credit(); note(m.key === 'osm' && location.protocol === 'file:' ? 'OpenStreetMap liefert keine Karten an direkt geöffnete Dateien. Starte den Planer über einen lokalen Server (siehe README) oder wähle basemap.de.' : `Das Kartenbild konnte nicht geladen werden. ${/keine Karte/.test(e.message) ? e.message : 'Das Gelände ist trotzdem da.'}`);
     }
   }
@@ -145,23 +150,49 @@
     const t = P.terrain, a = [t.online, mapImg && t.map && Maps.BASE[t.map.key]].filter(Boolean);
     $('credit').replaceChildren(...a.flatMap((c, i) => [i ? ', ' : '', el('a', { href: c.link, target: '_blank', rel: 'noopener', textContent: c.credit })])); $('credit').hidden = !a.length;
   }
-  const firstMap = () => ({ key: location.protocol === 'file:' ? 'bkg' : 'osm' });
+  const otherMap = () => ({ key: location.protocol === 'file:' ? 'bkg' : 'osm' }), firstMap = t => Maps.covers('nrwdop', t) ? { key: 'nrwdop' } : otherMap();
+  // Oberfläche für 3D: Kartenbild oder Relieffarbe mit Höhenlinien, auf Wunsch mit Wasserläufen
+  function texture() {
+    glDirty = true; if (!glv) return;
+    const t = P.terrain, W = (t.nx - 1) * t.cell, H = (t.ny - 1) * t.cell, c = el('canvas', { width: 2048, height: 2048 }), g = c.getContext('2d'), k = 2048 / Math.max(W, H);
+    if (mapImg && !mapFlat) g.drawImage(mapImg, 0, 0); else { g.fillStyle = '#8b9a62'; g.fillRect(0, 0, 2048, 2048); }
+    const w = waterOn && flow(); if (w) g.drawImage(w.risk, 0, 0, 2048, 2048);
+    g.setTransform(2048 / W, 0, 0, -2048 / H, 0, 2048);
+    if (!mapImg || mapFlat) { g.lineWidth = 1.2 / k; g.strokeStyle = '#5a402c88'; g.stroke(contour); }
+    if (w) { g.lineCap = 'round'; g.strokeStyle = '#0a5fb4'; g.lineWidth = Math.min(3 / k, 1.5); g.stroke(w.small); g.lineWidth = Math.min(6 / k, 3); g.stroke(w.big); }
+    glv.setMap(c);
+  }
   const nonlocal = !!window.claude || /(^|\.)claude/.test(location.hostname); // dort sind Abrufe fremder Server gesperrt
   $('base').append(el('option', { value: '', textContent: 'Nur Relief' }), ...Object.entries(Maps.BASE).map(([k, b]) => el('option', { value: k, textContent: b.name })));
   $('base').onchange = e => { P.terrain.map = e.target.value ? { key: e.target.value } : null; savedTerrain = null; save(); loadMap(); };
   $('place').hidden = $('onlineRow').hidden = nonlocal; $('base').parentElement.hidden = nonlocal; $('offlineInfo').hidden = !nonlocal;
+  // ---------- Übersicht: Umkreis von 20 km in 3D, Tippen lädt das feine Gelände ----------
+  const HOME = 'trail-planer-ort', home = () => { try { return JSON.parse(localStorage.getItem(HOME)); } catch { return null; } };
+  function closeOverview() { if (!stash) return; restore(stash); stash = null; sel = -1; cursor = null; $('back').hidden = true; document.body.classList.remove('overview'); terrainChanged(); update(); }
+  async function openOverview(p) {
+    $('hits').replaceChildren(); if (p.lat < 0) return note('Online-Gelände gibt es im Planer bisher nur für die Nordhalbkugel.');
+    note(`Umgebung von ${p.name.split(',')[0]} wird geladen …`); const R = 20000, zone = Gpx.zoneOf(p.lon), u = Gpx.toUtm(p.lat, p.lon, zone);
+    try {
+      const t = await Maps.terrain(Maps.frame(u.x - R, u.y - R, u.x + R, u.y + R, zone)); t.overview = p.name.split(',')[0].slice(0, 60); t.map = otherMap();
+      try { localStorage.setItem(HOME, JSON.stringify({ lat: p.lat, lon: p.lon, name: p.name })); } catch { /* dann eben ohne Merken */ }
+      stash ??= snap(); clearTimeout(saveTimer); P = { ...P, name: t.overview, terrain: t, points: [], features: [], measured: [] }; sel = -1; cursor = null; waterOn = false; $('water').setAttribute('aria-pressed', false); pov = false; $('pov').setAttribute('aria-pressed', false);
+      $('back').hidden = false; terrainChanged(); update(); setView('gl'); $('note').hidden = true;
+    } catch (e) { note(e.message); }
+  }
+  async function resolve(fn) {
+    if (!$('q').value.trim()) return note('Gib einen Ort oder Koordinaten ein.'); note('Suche …');
+    try { const r = await Maps.find($('q').value); if (r.length === 1) return fn(r[0]); $('note').hidden = true; $('hits').replaceChildren(...r.map(p => el('button', { type: 'button', textContent: p.name, onclick: () => fn(p) }))); } catch (err) { note(err.message); }
+  }
+  $('around').onclick = () => { const h = home(); $('q').value.trim() ? resolve(openOverview) : h ? openOverview(h) : note('Gib zuerst einen Ort ein.'); };
+  $('back').onclick = closeOverview;
   async function loadArea(p) {
-    $('hits').replaceChildren(); note('Gelände wird geladen …'); const h = +$('size').value / 2, zone = Gpx.zoneOf(p.lon), u = Gpx.toUtm(p.lat, p.lon, zone);
+    closeOverview(); $('hits').replaceChildren(); note('Gelände wird geladen …'); const h = +$('size').value / 2, zone = Gpx.zoneOf(p.lon), u = Gpx.toUtm(p.lat, p.lon, zone);
     if (p.lat < 0) return note('Online-Gelände gibt es im Planer bisher nur für die Nordhalbkugel.');
-    try { const t = await Maps.terrain(Maps.frame(u.x - h, u.y - h, u.x + h, u.y + h, zone)); t.map = firstMap(); adopt(t); } catch (e) { note(e.message); }
+    try { const t = await Maps.terrain(Maps.frame(u.x - h, u.y - h, u.x + h, u.y + h, zone)); t.map = firstMap(t); adopt(t); setView('gl'); setMode('draw'); fitView(); } catch (e) { note(e.message); }
   }
   // Keine Formulare: In eingebetteten Ansichten kann das Absenden gesperrt sein
   $('q').onkeydown = e => { if (e.key === 'Enter') $('go').click(); };
-  $('go').onclick = async () => {
-    if (!$('q').value.trim()) return note('Gib einen Ort oder Koordinaten ein.');
-    note('Suche …');
-    try { const r = await Maps.find($('q').value); if (r.length === 1) return loadArea(r[0]); $('note').hidden = true; $('hits').replaceChildren(...r.map(p => el('button', { type: 'button', textContent: p.name, onclick: () => loadArea(p) }))); } catch (err) { note(err.message); }
-  };
+  $('go').onclick = () => resolve(loadArea);
 
   function fitView() {
     const c = $('view'), t = P.terrain, xs = P.points.length > 1 ? P.points.map(p => p.x) : [0, (t.nx - 1) * t.cell], ys = P.points.length > 1 ? P.points.map(p => p.y) : [0, (t.ny - 1) * t.cell];
@@ -182,20 +213,20 @@
     }
     return waters.get(t);
   }
-  $('water').onclick = () => { if (!waterOn && !flow()) return note('Für Wasserläufe braucht es ein Geländemodell. GPS-Höhen sind dafür zu ungenau.'); waterOn = !waterOn; $('water').setAttribute('aria-pressed', waterOn); if (view !== 'map') setView('map'); paint(); };
+  $('water').onclick = () => { if (stash) return note('Wasserläufe gibt es erst im feinen Gelände. Tippe dafür auf eine Stelle.'); if (!waterOn && !flow()) return note('Für Wasserläufe braucht es ein Geländemodell. GPS-Höhen sind dafür zu ungenau.'); waterOn = !waterOn; $('water').setAttribute('aria-pressed', waterOn); texture(); paint(); };
   const toScr = (x, y) => [$('view').clientWidth / 2 + (x - cam.x) * cam.k, $('view').clientHeight / 2 - (y - cam.y) * cam.k];
   const toWorld = (x, y) => [cam.x + (x - $('view').clientWidth / 2) / cam.k, cam.y - (y - $('view').clientHeight / 2) / cam.k];
   const xyAt = s => { const f = T.clamp(s / DS, 0, D.n - 1), i = Math.min(Math.floor(f), D.n - 2), u = f - i; return [D.x[i] + (D.x[i + 1] - D.x[i]) * u, D.y[i] + (D.y[i + 1] - D.y[i]) * u]; };
 
-  let queued = false;
+  let queued = false, drag = null;
   function paint() { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; draw(); }); } }
   function draw() {
     const pos = rideT != null && S ? at(rideT) : null;
     if (view === 'map') drawMap(pos); else draw3d(pos);
     drawChart(pos); drawTags(); drawCross(pos);
     $('speed').hidden = !pos; if (pos) $('speed').textContent = kmh(pos.v);
-    $('hint').textContent = pos ? `Station ${num(pos.s, 0)} m${pos.air ? ', in der Luft' : ''}` : view === 'gl' && pov ? 'Tippe ins Höhenprofil, um die Stelle zu wechseln' : view === 'gl' ? 'Ziehen dreht, zwei Finger oder rechte Maustaste verschiebt, Mausrad zoomt'
-      : { move: 'Punkte ziehen, Karte verschieben, mit Mausrad oder zwei Fingern zoomen', draw: 'Tippe auf die Karte, um die Linie zu verlängern', add: 'Tippe auf die Linie, um einen Punkt einzufügen', del: 'Tippe auf einen Punkt, um ihn zu löschen' }[mode];
+    $('hint').textContent = stash ? 'Tippe auf eine Stelle, um dort das feine Gelände zu laden. Ziehen dreht, zwei Finger zoomen und verschieben.' : pos ? `Station ${num(pos.s, 0)} m${pos.air ? ', in der Luft' : ''}` : view === 'gl' && pov ? 'Tippe ins Höhenprofil, um die Stelle zu wechseln' : view === 'gl' && mode === 'move' ? 'Ziehen dreht, zwei Finger oder rechte Maustaste verschiebt, Mausrad zoomt. Punkte lassen sich ziehen.'
+      : { move: 'Punkte ziehen, Karte verschieben, mit Mausrad oder zwei Fingern zoomen', draw: P.points.length ? 'Tippe ins Gelände, um die Linie zu verlängern' : 'Tippe ins Gelände, um den Startpunkt oben zu setzen', add: 'Tippe auf die Linie, um einen Punkt einzufügen', del: 'Tippe auf einen Punkt, um ihn zu löschen' }[mode];
   }
   function drawMap(pos) {
     const g = fitCanvas($('map')), t = P.terrain, c = t.cell * relief.q, [x, y] = toScr(-c / 2, (relief.height - 0.5) * c), k = cam.k;
@@ -244,11 +275,12 @@
   function draw3d(pos) {
     const c = $('gl'), r = Math.min(2, devicePixelRatio || 1), w = Math.round(c.clientWidth * r), h = Math.round(c.clientHeight * r);
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-    if (!glv) { glv = View3D.create(c); if (glv && mapImg) glv.setMap(mapImg); }
+    if (!glv) { glv = View3D.create(c); if (glv) texture(); }
     if (!glv) { note('3D ist in diesem Browser nicht verfügbar (WebGL fehlt).'); setView('map'); return; }
-    if (glDirty && (SEC || !D)) { glv.setScene(P.terrain, D, SEC, S ? S.jumps : [], speedRgb, S, !glFresh); glDirty = glFresh = false; }
+    const busy = drag && drag.point >= 0 && drag.moved; // beim Ziehen nur die Linie als Vorschau zeichnen
+    if (glDirty && !busy && (SEC || !D)) { glv.setScene(P.terrain, D, SEC, S ? S.jumps : [], speedRgb, S, !glFresh); glDirty = glFresh = false; }
     const here = pos || (pov && D ? { s: cursor ?? 0, z: T.zAt(D, cursor ?? 0) } : null);
-    glv.render(pos ? [...xyAt(pos.s), pos.z] : null, pov && here ? riderView(here) : null);
+    glv.render(pos ? [...xyAt(pos.s), pos.z] : null, pov && here ? riderView(here) : null, pov || pos ? {} : { points: P.points.map(p => [p.x, p.y, T.heightAt(P.terrain, p.x, p.y) + 0.4]), line: busy && D ? Array.from({ length: Math.ceil(D.n / 5) }, (_, i) => [D.x[i * 5], D.y[i * 5], D.z[i * 5] + 0.4]) : null });
   }
   const tagEls = [];
   function drawTags() {
@@ -336,7 +368,7 @@
   function panel() {
     $('name').value = P.name; $('undo').disabled = !past.length; $('redo').disabled = !future.length;
     const t = P.terrain;
-    $('terrainInfo').textContent = t.demo ? 'Aktuell: erfundenes Beispielgelände.' : t.online ? `Aktuell: ${t.online.name}, ${num((t.nx - 1) * t.cell, 0)} × ${num((t.ny - 1) * t.cell, 0)} m. ${t.online.res < 1.5 ? 'Feine Daten, meist aus amtlichen Lasermessungen.' : `Kacheln mit etwa ${num(t.online.res, 0)} m Auflösung. Für die Sprungplanung ist das zu grob.`}` : t.coarse ? 'Aktuell: grobes Gelände aus GPS-Höhen. Tempo und Erdmassen sind damit nur grobe Schätzungen.' : `Aktuell: Geländemodell mit ${num(t.cell, t.cell % 1 ? 1 : 0)}-m-Raster, ${num((t.nx - 1) * t.cell, 0)} × ${num((t.ny - 1) * t.cell, 0)} m.${t.filled ? ` ${num(t.filled, 0)} fehlende Punkte wurden ergänzt.` : ''}`;
+    $('terrainInfo').textContent = t.demo ? 'Aktuell: erfundenes Beispielgelände.' : t.overview ? `Übersicht: 20 km rund um ${t.overview}.` : t.online ? `Aktuell: ${t.online.name}, ${num((t.nx - 1) * t.cell, 0)} × ${num((t.ny - 1) * t.cell, 0)} m. ${t.online.res < 1.5 ? 'Feine Daten, meist aus amtlichen Lasermessungen.' : `Kacheln mit etwa ${num(t.online.res, 0)} m Auflösung. Für die Sprungplanung ist das zu grob.`}` : t.coarse ? 'Aktuell: grobes Gelände aus GPS-Höhen. Tempo und Erdmassen sind damit nur grobe Schätzungen.' : `Aktuell: Geländemodell mit ${num(t.cell, t.cell % 1 ? 1 : 0)}-m-Raster, ${num((t.nx - 1) * t.cell, 0)} × ${num((t.ny - 1) * t.cell, 0)} m.${t.filled ? ` ${num(t.filled, 0)} fehlende Punkte wurden ergänzt.` : ''}`;
     $('calib').hidden = !D || measured.length < 5;
     const fact = (a, b) => [el('dt', { textContent: a }), el('dd', { textContent: b })];
     $('facts').replaceChildren(...(D ? [['Länge', num(D.length, 0) + ' m'], ['Gefälle', num((D.z[0] - D.z[D.n - 1]) / D.length * 100) + ' %'], ['Fahrzeit', num(S.time, 0) + ' s'], ['Auftrag', num(SEC.fill) + ' m³'], ['Abtrag', num(SEC.cut) + ' m³']] : []).map(a => el('div', {}, ...fact(...a))));
@@ -385,13 +417,13 @@
   }
 
   // ---------- Bedienung ----------
-  function setView(v) { view = v; $('map').hidden = v !== 'map'; $('gl').hidden = v !== 'gl'; $('modes').hidden = v !== 'map'; $('pov').hidden = v !== 'gl'; document.querySelectorAll('#views button').forEach(b => b.setAttribute('aria-pressed', b.dataset.view === v)); paint(); }
+  function setView(v) { view = v; document.body.classList.toggle('overview', !!stash); $('map').hidden = v !== 'map'; $('gl').hidden = v !== 'gl'; $('pov').hidden = v !== 'gl'; document.querySelectorAll('#views button').forEach(b => b.setAttribute('aria-pressed', b.dataset.view === v)); paint(); }
   function setMode(m) { mode = m; document.querySelectorAll('#modes button').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === m)); paint(); }
   $('views').onclick = e => e.target.dataset.view && setView(e.target.dataset.view);
   $('modes').onclick = e => e.target.dataset.mode && setMode(e.target.dataset.mode);
   $('fit').onclick = fitView; $('undo').onclick = () => step(past, future); $('redo').onclick = () => step(future, past);
   addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !/INPUT/.test(e.target.tagName)) { e.preventDefault(); e.shiftKey ? step(future, past) : step(past, future); } });
-  $('name').onchange = e => { remember(); P.name = e.target.value.trim() || 'Mein Trail'; update(); };
+  $('name').onchange = e => { if (stash) return panel(); remember(); P.name = e.target.value.trim() || 'Mein Trail'; update(); };
   $('adders').append(...Object.entries(T.TYPES).map(([k, n]) => el('button', { textContent: n + ' +', onclick: () => {
     if (!D) return note('Zeichne zuerst eine Linie.');
     remember(); const last = Math.max(0, ...D.feats.map(f => f.to)), f = { type: k, s: 0, ...T.DEFAULTS[k] }, sh = T.shape(f); if (k !== 'roller') f.soft = 0.3;
@@ -399,12 +431,15 @@
     P.features.push(f); if (k !== 'roller') f.gap = T.fitGap(P, P.features.length - 1) ?? f.gap; sel = P.features.length - 1; update(); select(sel, true);
   } })));
 
-  const ptrs = new Map(); let drag = null;
-  const hit = (x, y, r = 18) => { let b = -1, m = r; P.points.forEach((p, i) => { const [a, c] = toScr(p.x, p.y), d = Math.hypot(a - x, c - y); if (d < m) { m = d; b = i; } }); return b; };
+  const ptrs = new Map();
+  // Geländepunkt <-> Bildschirm, je nach Ansicht
+  const place = (x, y) => { if (view === 'map') return toScr(x, y); const q = glv && glv.project(x, y, T.heightAt(P.terrain, x, y) + 0.4); return q ? [q[0] * $('view').clientWidth, q[1] * $('view').clientHeight] : [-999, -999]; };
+  const ground = (x, y) => view === 'map' ? toWorld(x, y) : glv && glv.pick(x / $('view').clientWidth, y / $('view').clientHeight, P.terrain);
+  const hit = (x, y, r = 18) => { let b = -1, m = r; P.points.forEach((p, i) => { const [a, c] = place(p.x, p.y), d = Math.hypot(a - x, c - y); if (d < m) { m = d; b = i; } }); return b; };
   const loc = e => { const r = $('view').getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   function zoomMap(f, x, y) { const [a, b] = toWorld(x, y); cam.k = T.clamp(cam.k * f, 0.05, 80); const [c, d] = toWorld(x, y); cam.x += a - c; cam.y += b - d; }
   for (const c of [$('map'), $('gl')]) {
-    c.onpointerdown = e => { c.setPointerCapture(e.pointerId); const q = loc(e); ptrs.set(e.pointerId, q); if (ptrs.size === 1) drag = { q, moved: false, point: view === 'map' && mode === 'move' ? hit(...q) : -1, right: e.button === 2 || e.shiftKey }; else if (drag && drag.point < 0) drag.moved = true; };
+    c.onpointerdown = e => { c.setPointerCapture(e.pointerId); const q = loc(e); ptrs.set(e.pointerId, q); if (ptrs.size === 1) drag = { q, moved: false, point: mode === 'move' && !pov ? hit(...q, e.pointerType === 'touch' ? 26 : 18) : -1, right: e.button === 2 || e.shiftKey }; else if (drag && drag.point < 0) drag.moved = true; };
     c.onpointermove = e => {
       if (!ptrs.has(e.pointerId) || !drag) return; const q = loc(e), o = ptrs.get(e.pointerId), dx = q[0] - o[0], dy = q[1] - o[1];
       if (ptrs.size === 2 && drag.point < 0) {
@@ -415,21 +450,23 @@
       if (!drag.moved && Math.hypot(q[0] - drag.q[0], q[1] - drag.q[1]) < 5) return;
       if (!drag.moved) { drag.moved = true; if (drag.point >= 0) remember(); }
       ptrs.set(e.pointerId, q);
-      if (view === 'gl') { if (drag.right) glv.pan(dx, dy); else { glv.cam.yaw -= dx * 0.007; glv.cam.pitch = T.clamp(glv.cam.pitch + dy * 0.006, 0.05, 1.55); } paint(); }
-      else if (drag.point >= 0) { const [x, y] = toWorld(...q); editLine(() => { P.points[drag.point] = inside(x, y); }, false); }
+      if (drag.point >= 0) { const w = ground(...q); if (w) editLine(() => { P.points[drag.point] = inside(...w); }, false); }
+      else if (view === 'gl') { if (drag.right) glv.pan(dx, dy); else { glv.cam.yaw -= dx * 0.007; glv.cam.pitch = T.clamp(glv.cam.pitch + dy * 0.006, 0.05, 1.55); } paint(); }
       else { cam.x -= dx / cam.k; cam.y += dy / cam.k; paint(); }
     };
     c.onpointerup = c.onpointercancel = e => {
       const d = drag; ptrs.delete(e.pointerId); if (ptrs.size || !d) return; drag = null;
       if (d.point >= 0 && d.moved) return update();
-      if (d.moved || view !== 'map' || e.type === 'pointercancel') return;
-      const [x, y] = toWorld(...d.q), h = hit(...d.q);
+      if (d.moved || pov || e.type === 'pointercancel') return;
+      const w = ground(...d.q); if (!w) return;
+      if (stash) { const t = P.terrain, g = Gpx.fromUtm(t.x0 % 1e6 + w[0], t.y0 + w[1], t.zone); return loadArea({ ...g, name: '' }); }
+      const h = hit(...d.q); const [x, y] = w, px = D ? (() => { const n = nearest(x, y), a = place(D.x[n.i], D.y[n.i]); return Math.hypot(a[0] - d.q[0], a[1] - d.q[1]); })() : 0;
       if (mode === 'draw') { remember(); editLine(() => P.points.push(inside(x, y)), true); }
       else if (mode === 'del' && h >= 0) { remember(); editLine(() => P.points.splice(h, 1), true); }
       else if (mode === 'add' && D) {
-        const n = nearest(x, y); if (n.dist * cam.k > 25) return note('Tippe näher an die Linie.');
+        const n = nearest(x, y); if (px > 25) return note('Tippe näher an die Linie.');
         const after = P.points.filter(p => nearest(p.x, p.y).i <= n.i).length; remember(); editLine(() => P.points.splice(T.clamp(after, 1, P.points.length - 1), 0, inside(x, y)), true);
-      } else if (mode === 'move' && D) { const n = nearest(x, y); cursor = n.dist * cam.k < 20 ? n.i * DS : null; paint(); }
+      } else if (mode === 'move' && D) { const n = nearest(x, y); cursor = px < 20 ? n.i * DS : null; paint(); }
     };
     c.oncontextmenu = e => e.preventDefault();
     c.addEventListener('wheel', e => { e.preventDefault(); const f = Math.exp(-e.deltaY * 0.0015); if (view === 'map') zoomMap(f, ...loc(e)); else glv.cam.dist = T.clamp(glv.cam.dist / f, 4, 6000); paint(); }, { passive: false });
@@ -449,6 +486,7 @@
   // ---------- Dateien ----------
   const picked = (id, fn) => { $(id).onchange = async e => { const fs = [...e.target.files]; e.target.value = ''; if (!fs.length) return; try { await fn(fs); } catch (err) { note(err.message || 'Die Datei konnte nicht gelesen werden.'); } }; };
   picked('fTerrain', async fs => {
+    closeOverview();
     if (fs.some(f => /\.(tiff?|zip|la[sz])$/i.test(f.name))) throw new Error('Bitte entpackte ASC- oder XYZ-Dateien wählen. GeoTIFF lässt sich mit QGIS umwandeln.');
     note('Gelände wird gelesen …'); await new Promise(r => setTimeout(r, 30));
     const gs = []; for (const f of fs) gs.push(T.parseTerrain(await f.text()));
@@ -465,6 +503,7 @@
 
   let imp = null;
   picked('fGpx', async fs => {
+    closeOverview();
     const raw = []; for (const f of fs) { const g = Gpx.parseGpx(await f.text()); g.forEach(t => { if (t.name === 'Fahrt') t.name = f.name.replace(/\.gpx$/i, ''); }); raw.push(...g); }
     if (!raw.length) throw new Error('In der Datei wurde keine Fahrt mit GPS-Punkten gefunden.');
     const real = !P.terrain.demo && !P.terrain.coarse; let pr = Gpx.projection(real ? P.terrain : null, raw); const use = real && pr.inside; if (!use) pr = Gpx.projection(null, raw);
@@ -503,7 +542,7 @@
       let failed = '';
       if (online) {
         note('Gelände wird geladen …'); const m = k => res.line.map(p => p[k]), span = k => Math.max(...m(k)) - Math.min(...m(k)), pad = 80, px = Math.max(pad, 160 - span('x') / 2), py = Math.max(pad, 160 - span('y') / 2);
-        try { t = await Maps.terrain(Maps.frame(o.x + Math.min(...m('x')) - px, o.y + Math.min(...m('y')) - py, o.x + Math.max(...m('x')) + px, o.y + Math.max(...m('y')) + py, zone)); t.map = firstMap(); const dx = o.x - t.x0, dy = o.y - t.y0; mv = p => ({ ...p, x: p.x + dx, y: p.y + dy }); } catch (e) { failed = e.message + ' Die Höhen kommen deshalb grob aus dem GPS. '; }
+        try { t = await Maps.terrain(Maps.frame(o.x + Math.min(...m('x')) - px, o.y + Math.min(...m('y')) - py, o.x + Math.max(...m('x')) + px, o.y + Math.max(...m('y')) + py, zone)); t.map = firstMap(t); const dx = o.x - t.x0, dy = o.y - t.y0; mv = p => ({ ...p, x: p.x + dx, y: p.y + dy }); } catch (e) { failed = e.message + ' Die Höhen kommen deshalb grob aus dem GPS. '; }
       }
       if (!use && (!online || failed)) { t = Gpx.terrainFromLine(res.line, o.x, o.y); const sh = t.shift; mv = p => ({ ...p, x: p.x - sh.x, y: p.y - sh.y }); t.zone = zone; }
       remember(); P.terrain = t; P.points = res.points.map(mv).map(p => inside(p.x, p.y)); P.features = []; P.measured = res.line.map(mv).filter(p => Number.isFinite(p.v)).map(p => ({ x: p.x, y: p.y, v: p.v })); P.name = tracks[lead].name.slice(0, 60);
@@ -514,6 +553,7 @@
   $('calibrate').onclick = () => { const c = T.calibrate(D, P.rider, P.maxEfh, measured); if (!c) return note('Zu wenige Tempowerte im GPS.'); remember(); P.rider.crr = c.crr; P.rider.v0 = c.v0; update(); note(`Rollwiderstand ${num(c.crr, 4)}, Starttempo ${kmh(c.v0)}. Mittlere Abweichung vom GPS: ${num(c.rms * 3.6)} km/h. Bremsen und Treten stecken mit drin.`); };
 
   picked('fJson', async ([f]) => {
+    closeOverview();
     const bad = () => { throw new Error('Das ist keine gültige Projektdatei.'); }; let q; try { q = JSON.parse(await f.text()); } catch { bad(); }
     const t = q.terrain, fin = (...a) => a.every(Number.isFinite), types = Object.keys(T.TYPES);
     if (q.format !== 'trail-planer' || !t || !fin(t.nx, t.ny, t.cell, t.x0, t.y0) || !Array.isArray(q.points) || !q.points.every(p => fin(p.x, p.y)) || !Array.isArray(q.features) || !q.features.every(e => types.includes(e.type) && fin(e.s, ...Object.keys(T.DEFAULTS[e.type]).map(k => e[k]))) || !q.rider || !fin(q.width, q.smoothing, q.maxEfh, q.rider.mass, q.rider.cda, q.rider.crr, q.rider.v0, q.rider.vmax)) bad();
@@ -528,7 +568,7 @@
     if (hosted) { const d = await hosted; if (!d) return note('Herunterladen ist in dieser Ansicht nicht möglich.'); try { await d.save({ filename, data }); } catch { note('Die Datei wurde nicht gespeichert.'); } return; }
     const a = el('a', { href: URL.createObjectURL(new Blob([data], { type })), download: filename }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   }
-  $('xJson').onclick = () => { const b = new Uint8Array(P.terrain.z.buffer, P.terrain.z.byteOffset, P.terrain.z.byteLength); let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); offer('.json', JSON.stringify({ format: 'trail-planer', ...P, terrain: { ...P.terrain, z: btoa(s) } }), 'application/json'); };
+  $('xJson').onclick = () => { closeOverview(); const b = new Uint8Array(P.terrain.z.buffer, P.terrain.z.byteOffset, P.terrain.z.byteLength); let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); offer('.json', JSON.stringify({ format: 'trail-planer', ...P, terrain: { ...P.terrain, z: btoa(s) } }), 'application/json'); };
   $('xCsv').onclick = () => {
     if (!D) return note('Es gibt noch keine Linie.'); const t = P.terrain, n = (v, k) => v == null ? '' : v.toFixed(k).replace(/^-(0\.0+)$/, '$1').replace('.', ','), rows = ['Station (m);Rechtswert;Hochwert;Gelände (m);Soll (m);Auftrag + / Abtrag - (m);Tempo (km/h);Bemerkung'];
     const lips = new Map(D.feats.filter(f => f.fits).map(f => [f.i0, `${T.TYPES[f.f.type]} ${f.f.type === 'roller' ? 'Mitte' : 'Absprungkante'}`])); D.feats.forEach(f => { if (f.fits && f.f.type !== 'roller') lips.set(Math.round((f.s + f.f.gap) / DS), `${T.TYPES[f.f.type]} Landekante`); });
@@ -574,7 +614,7 @@ ${t.zone && !t.demo ? `<CoordinateSystem desc="ETRS89 / UTM ${t.zone}N" epsgCode
   $('xPrint').onclick = async () => {
     if (!D || !SEC) return note('Es gibt noch keine Linie.'); if (nonlocal) return note('Drucken ist in dieser Ansicht gesperrt. Öffne den Planer dafür auf der eigenen Webseite oder lokal.');
     const root = document.documentElement, theme = root.dataset.theme, old = { view, sel, cursor, waterOn, cam: { ...cam } }, img = (c, cls) => el('img', { src: c.toDataURL('image/png'), className: cls });
-    root.dataset.theme = 'light'; sel = -1; cursor = null; waterOn = !!flow(); setView('map'); fitView(); draw();
+    root.dataset.theme = 'light'; sel = -1; cursor = null; waterOn = !!flow(); setView('map'); const keep = mapImg; if (mapFlat) mapImg = null; fitView(); draw(); mapImg = keep;
     const map = img($('map'), 'big'), prof = img($('chart'), 'big'), tmp = el('canvas', { className: 'shot' }); document.body.append(tmp);
     const table = (head, rows) => el('table', {}, el('thead', {}, el('tr', {}, ...head.map(h => el('th', { textContent: h })))), el('tbody', {}, ...rows.map(q => el('tr', {}, ...q.map(c => el('td', { textContent: c }))))));
     const h = t => el('h2', { textContent: t }), p = t => el('p', { textContent: t }), jumps = S.jumps.map(j => { sel = j.ft.idx; drawJump(tmp); const w = windows.get(sel), f = j.ft.f; return el('section', {}, el('h3', { textContent: `${T.TYPES[f.type]} bei ${num(j.ft.s, 0)} m: ${j.status === 'ok' && tightWindow(w) ? 'knappes Tempofenster' : VERDICT[j.status]}` }), img(tmp, 'jump'),
@@ -590,11 +630,15 @@ ${t.zone && !t.demo ? `<CoordinateSystem desc="ETRS89 / UTM ${t.zone}N" epsgCode
     if (theme) root.dataset.theme = theme; else delete root.dataset.theme;
     ({ sel, cursor, waterOn } = old); Object.assign(cam, old.cam); setView(old.view); await Promise.all([...$('report').querySelectorAll('img')].map(i => i.decode().catch(() => {}))); window.print();
   };
-  $('blank').onclick = () => { remember(); P.points = []; P.features = []; P.measured = []; sel = -1; cursor = null; update(); setView('map'); setMode('draw'); };
+  $('blank').onclick = () => { closeOverview(); remember(); P.points = []; P.features = []; P.measured = []; sel = -1; cursor = null; update(); setMode('draw'); };
 
   // ---------- Start ----------
   const ro = new ResizeObserver(() => paint()); ro.observe($('view')); ro.observe($('chart'));
   new MutationObserver(() => { paint(); if (P) panel(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-  P = demo(); compute(true); terrainChanged(); setMode('move'); setView('map'); panel();
-  load().then(q => { if (q && !past.length) { P = q; terrainChanged(); update(); } });
+  P = demo(); compute(true); terrainChanged(); setMode('move'); setView('gl'); panel();
+  // Link mit Ort, z. B. …/#Gummersbach, öffnet direkt die Übersicht
+  async function fromLink() { let n = ''; try { n = decodeURIComponent(location.hash.slice(1)).trim(); } catch { /* kaputter Link */ } if (!n || nonlocal) return; $('q').value = n; try { openOverview((await Maps.find(n))[0]); } catch (e) { note(e.message); } }
+  const h0 = home(); if (h0) $('around').textContent = `20 km um ${h0.name.split(',')[0]}`;
+  addEventListener('hashchange', fromLink);
+  load().then(q => { if (q && !past.length && !stash) { P = q; terrainChanged(); update(); } fromLink(); });
 }

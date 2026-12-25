@@ -6,7 +6,10 @@
     { name: 'Mapterhorn', size: 512, max: 16, min: 10, url: (z, x, y) => `https://tiles.mapterhorn.com/${z}/${x}/${y}.webp`, link: 'https://mapterhorn.com/attribution', credit: '© Mapterhorn' },
     { name: 'AWS Terrain Tiles', size: 256, max: 13, min: 10, url: (z, x, y) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`, link: 'https://github.com/tilezen/joerd/blob/master/docs/attribution.md', credit: 'Höhen: Tilezen/AWS' },
   ];
+  const NRW = { zone: 32, box: [280000, 5577000, 532000, 5821000], link: 'https://www.bezreg-koeln.nrw.de/geobasis-nrw', credit: '© Geobasis NRW' };
   const BASE = {
+    nrwdop: { ...NRW, name: 'Luftbild NRW', wms: 'https://www.wms.nrw.de/geobasis/wms_nw_dop', layer: 'nw_dop_rgb', format: 'image/jpeg' },
+    nrwdtk: { ...NRW, name: 'Topografische Karte NRW', wms: 'https://www.wms.nrw.de/geobasis/wms_nw_dtk10', layer: 'nw_dtk10_col', format: 'image/png' },
     osm: { name: 'OpenStreetMap', max: 19, url: (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`, link: 'https://www.openstreetmap.org/copyright', credit: '© OpenStreetMap-Mitwirkende' },
     bkg: { name: 'basemap.de (nur Deutschland)', max: 17, embed: true, url: (z, x, y) => `https://sgx.geodatenzentrum.de/wmts_basemapde/tile/1.0.0/de_basemapde_web_raster_farbe/default/GLOBAL_WEBMERCATOR/${z}/${y}/${x}.png`, link: 'https://basemap.de', credit: '© basemap.de / BKG' },
   };
@@ -22,6 +25,23 @@
     return { f, W, H, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] };
   }
   const tilesIn = (box, z) => { const n = 2 ** z, o = []; for (let y = Math.floor(box[1] * n); y <= Math.floor(box[3] * n); y++) for (let x = Math.floor(box[0] * n); x <= Math.floor(box[2] * n); x++) o.push([z, x, y]); return o; };
+
+  // Liegt das Gelände ganz im Gebiet der Karte? Quellen ohne Gebiet gelten überall.
+  const covers = (key, t) => { const s = BASE[key], e = t.x0 % 1e6; return !!s && (!s.box || (t.zone === s.zone && e >= s.box[0] && t.y0 >= s.box[1] && e + (t.nx - 1) * t.cell <= s.box[2] && t.y0 + (t.ny - 1) * t.cell <= s.box[3])); };
+  // WMS liefert den Ausschnitt direkt in UTM, passend zum Raster
+  const wmsUrl = (s, t, size) => { const e = t.x0 % 1e6; return `${s.wms}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=${s.layer}&STYLES=&CRS=EPSG:${25800 + s.zone}&BBOX=${e},${t.y0},${e + (t.nx - 1) * t.cell},${t.y0 + (t.ny - 1) * t.cell}&WIDTH=${size}&HEIGHT=${size}&FORMAT=${s.format}`; };
+  async function wms(t, src) {
+    const c = Object.assign(document.createElement('canvas'), { width: 2048, height: 2048 }), g = c.getContext('2d'), url = wmsUrl(src, t, 2048);
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(25000) }); if (!r.ok || !/^image\//.test(r.headers.get('content-type') || '')) throw new Error('kein Bild');
+      g.drawImage(await createImageBitmap(await r.blob()), 0, 0, 2048, 2048); return { canvas: c, failed: 0 };
+    } catch {
+      // Manche Server erlauben nur das Anzeigen, nicht das Weiterverarbeiten. Dann geht das Bild auf der 2D-Karte, aber nicht in 3D.
+      const i = new Image(); i.src = url;
+      await Promise.race([i.decode(), new Promise((_, no) => setTimeout(() => no(new Error('Zeitüberschreitung')), 25000))]);
+      g.drawImage(i, 0, 0, 2048, 2048); return { canvas: c, failed: 0, flat: true };
+    }
+  }
 
   async function image(url) { // null = Kachel gibt es nicht
     const r = await fetch(url);
@@ -66,13 +86,18 @@
   }
   async function terrain(fr) {
     let err;
-    for (const s of HEIGHTS) try { return await fillHeights(fr, s, heightTile); } catch (e) { err = e; }
+    for (const s of HEIGHTS) try {
+      // Für große Ausschnitte reichen gröbere Kacheln: Auflösung passend zur Rasterweite
+      const fit = Math.ceil(Math.log2(40075016 * Math.cos(G.fromUtm(fr.x0 % 1e6, fr.y0, fr.zone).lat * Math.PI / 180) / s.size / fr.cell));
+      return await fillHeights(fr, { ...s, max: Math.min(s.max, Math.max(fit, 8)), min: Math.min(s.min, 8) }, heightTile);
+    } catch (e) { err = e; }
     throw new Error(/keine Höhendaten/.test(err.message) ? err.message : 'Die Höhendaten sind nicht erreichbar. Prüfe die Internetverbindung.');
   }
 
   // Kartenbild passend zum Raster, Kantenlänge Zweierpotenz (für die 3D-Textur)
   async function basemap(t, key) {
-    const src = BASE[key], w = warp(t); let z = src.max;
+    const src = BASE[key]; if (src.wms) return wms(t, src);
+    const w = warp(t); let z = src.max;
     while (tilesIn(w.box, z).length > 30) z--;
     const n = 2 ** z * 256, C = 2048, c = Object.assign(document.createElement('canvas'), { width: C, height: C }), g = c.getContext('2d');
     // Affine Abbildung Kachelpixel -> Bild aus drei Ecken (Nordwest, Nordost, Südwest)
@@ -99,6 +124,6 @@
     if (!r.length) throw new Error('Ort nicht gefunden.');
     return r.map(q => ({ lat: +q.lat, lon: +q.lon, name: String(q.display_name) }));
   }
-  root.Maps = { HEIGHTS, BASE, merc, warp, tilesIn, frame, fillHeights, terrain, basemap, find };
+  root.Maps = { HEIGHTS, BASE, merc, warp, tilesIn, covers, wmsUrl, frame, fillHeights, terrain, basemap, find };
   if (typeof module !== 'undefined') module.exports = root.Maps;
 })(typeof window !== 'undefined' ? window : globalThis);

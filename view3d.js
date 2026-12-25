@@ -38,7 +38,7 @@
     const free = m => { gl.deleteBuffer(m.p); gl.deleteBuffer(m.c); m.i && gl.deleteBuffer(m.i); };
 
     // Netz aus Zeilen/Spalten; h(i,j) liefert [x,y,z], tint(...) die Grundfarbe
-    function grid(nu, nv, at, tint) {
+    function grid(nu, nv, at, tint, skip) {
       const pos = [], col = [], idx = [], V = [];
       for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) V.push(at(i, j));
       for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
@@ -46,7 +46,7 @@
         let n = norm(cross([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [d[0] - c[0], d[1] - c[1], d[2] - c[2]])); if (n[2] < 0) n = n.map(q => -q);
         const L = 0.45 + 0.65 * Math.max(0, dot(n, SUN)), t = tint(i, j, v);
         pos.push(v[0] - origin[0], v[1] - origin[1], v[2] - origin[2]); col.push(t[0] * L, t[1] * L, t[2] * L, t[3] || 0);
-        if (i < nu - 1 && j < nv - 1) { const k = j * nu + i; idx.push(k, k + 1, k + nu, k + 1, k + nu + 1, k + nu); }
+        if (i < nu - 1 && j < nv - 1 && !(skip && skip(i, j))) { const k = j * nu + i; idx.push(k, k + 1, k + nu, k + 1, k + nu + 1, k + nu); }
       }
       return upload(gl.TRIANGLES, pos, col, idx);
     }
@@ -67,9 +67,16 @@
         if (i < 0 || j < 0 || i >= nx || j >= ny || u >= dug[k] || (u > sec.half + r && Math.abs(p.z - p.g) < 0.06)) continue;
         dug[k] = u; z[k] = u <= sec.half + r ? Math.min(p.z, g0[k] + 9) - 0.25 : p.z - 0.04;
       }
+      const was = origin;
       origin = [(x0 + x1) / 2, (y0 + y1) / 2, T.heightAt(terrain, (x0 + x1) / 2, (y0 + y1) / 2)];
+      if (keepCam) cam.t = cam.t.map((v, i) => v + was[i] - origin[i]); // Kamera bleibt am selben Ort
       uv = [origin[0], origin[1], 1 / W, 1 / H];
       meshes.push(grid(nx, ny, (i, j) => [x0 + i * r, y0 + j * r, z[j * nx + i]], (i, j) => Math.abs(z[j * nx + i] - g0[j * nx + i]) > 0.06 && dug[j * nx + i] < 99 ? EARTH : ground()));
+      // Restliches Gelände gröber drumherum, innen ausgespart
+      if (x0 > 0 || y0 > 0 || x1 < W || y1 < H) {
+        const R = Math.max(1, Math.sqrt(W * H / 120000)), mx = Math.ceil(W / R), my = Math.ceil(H / R), X = i => W * i / mx, Y = j => H * j / my;
+        meshes.push(grid(mx + 1, my + 1, (i, j) => [X(i), Y(j), T.heightAt(terrain, X(i), Y(j))], ground, (i, j) => X(i) > x0 && X(i + 1) < x1 && Y(j) > y0 && Y(j + 1) < y1));
+      }
       if (sec) {
         const cols = sec.list[0].pts.map((p, i) => i).filter(i => Math.abs(sec.list[0].pts[i].u) <= sec.half + 2.5), n = cols.length;
         meshes.push(grid(n, sec.list.length, (i, j) => { const p = sec.list[j].pts[cols[i]]; return [p.x, p.y, p.z + 0.03]; }, (i, j) => {
@@ -83,25 +90,43 @@
           meshes.push(upload(gl.LINE_STRIP, pos, col), upload(gl.LINE_STRIP, pos.map((v, i) => i % 3 === 2 ? v + 0.06 : v), col));
         }
       }
-      if (!keepCam) { cam.t = [0, 0, 0]; cam.dist = Math.max(x1 - x0, y1 - y0) * 0.95; }
+      if (!keepCam) { cam.t = [0, 0, 0]; cam.dist = Math.max(x1 - x0, y1 - y0) * 0.95; cam.pitch = terrain.overview ? 0.95 : 0.6; if (terrain.overview) cam.yaw = -Math.PI / 2; }
     }
     const xy = (d, s) => { const f = Math.max(0, Math.min(d.n - 1, s * 10)), i = Math.min(Math.floor(f), d.n - 2), u = f - i; return [d.x[i] + (d.x[i + 1] - d.x[i]) * u, d.y[i] + (d.y[i + 1] - d.y[i]) * u]; };
 
-    function render(rider, pov) { // pov = { eye, target } in Weltkoordinaten: Blick des Fahrers
+    let look = null, marks = []; // look: letzte Kamera, für pick()
+    function render(rider, pov, extra = {}) { // extra: { line, points } als Vorschau beim Bearbeiten // pov = { eye, target } in Weltkoordinaten: Blick des Fahrers
       const w = canvas.width, h = canvas.height; if (!w || !h) return;
       gl.viewport(0, 0, w, h); gl.clearColor(0.8, 0.88, 0.93, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       const cp = Math.cos(cam.pitch), back = pov ? norm(pov.eye.map((v, i) => v - pov.target[i])) : [cp * Math.cos(cam.yaw), cp * Math.sin(cam.yaw), Math.sin(cam.pitch)], eye = pov ? pov.eye.map((v, i) => v - origin[i]) : cam.t.map((v, i) => v + back[i] * cam.dist);
       const rt = norm(cross([0, 0, 1], back)), up = cross(back, rt), n = pov ? 0.15 : Math.max(0.2, cam.dist / 200), f = pov ? 2500 : cam.dist * 6 + 400, q = 1 / Math.tan(0.42), as = Math.max(1, h / w);
       const proj = [q * h / w * as, 0, 0, 0, 0, q * as, 0, 0, 0, 0, (f + n) / (n - f), -1, 0, 0, 2 * f * n / (n - f), 0].map((v, i) => i === 5 ? q : i === 0 ? q * h / w : v);
       mat = mul(proj, [rt[0], up[0], back[0], 0, rt[1], up[1], back[1], 0, rt[2], up[2], back[2], 0, -dot(rt, eye), -dot(up, eye), -dot(back, eye), 1]);
+      look = { eye, rt, up, back, q, as: h / w };
       gl.uniformMatrix4fv(M, false, new Float32Array(mat)); gl.uniform4fv(Q, uv);
       const all = meshes.slice();
       if (rider && !pov) { dyn && free(dyn); dyn = upload(gl.POINTS, [rider[0] - origin[0], rider[1] - origin[1], rider[2] + 0.5 - origin[2]], [1, 1, 1, 0]); all.push(dyn); }
+      marks.forEach(free); marks = [];
+      const loc = p => [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]], rep = (n, c) => Array.from({ length: n }, () => c).flat();
+      if (extra.line) marks.push(upload(gl.LINE_STRIP, extra.line.flatMap(loc), rep(extra.line.length, [0.83, 0, 0.42, 0])));
+      if (extra.points && extra.points.length) marks.push(upload(gl.POINTS, extra.points.flatMap(loc), extra.points.flatMap((_, i) => i ? [1, 1, 1, 0] : [0.1, 0.07, 0.05, 0])));
+      all.push(...marks);
       for (const o of all) {
+        gl[marks.includes(o) ? 'disable' : 'enable'](gl.DEPTH_TEST); // Punkte bleiben auch hinter Kuppen greifbar
         gl.bindBuffer(gl.ARRAY_BUFFER, o.p); gl.vertexAttribPointer(P, 3, gl.FLOAT, false, 0, 0);
         gl.bindBuffer(gl.ARRAY_BUFFER, o.c); gl.vertexAttribPointer(C, 4, gl.FLOAT, false, 0, 0);
         if (o.i) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, o.i); gl.drawElements(o.mode, o.n, gl.UNSIGNED_INT, 0); } else gl.drawArrays(o.mode, 0, o.n);
       }
+    }
+    // Bildschirmpunkt (0..1) -> Geländepunkt oder null. Geht den Sehstrahl ab, bis er unter dem Gelände liegt.
+    function pick(xn, yn, terrain) {
+      if (!look) return null;
+      const T = root.Trail, W = (terrain.nx - 1) * terrain.cell, H = (terrain.ny - 1) * terrain.cell, a = (2 * xn - 1) / (look.q * look.as), b = (1 - 2 * yn) / look.q;
+      const dir = norm(look.back.map((v, i) => -v + look.rt[i] * a + look.up[i] * b)), at = t => look.eye.map((v, i) => v + dir[i] * t + origin[i]);
+      const below = t => { const p = at(t); return p[0] >= 0 && p[1] >= 0 && p[0] <= W && p[1] <= H && p[2] <= T.heightAt(terrain, p[0], p[1]); };
+      const far = cam.dist * 4 + W + H, st = Math.max(0.25, far / 3000);
+      for (let t = 0; t < far; t += st) if (below(t)) { let lo = Math.max(0, t - st), hi = t; for (let i = 0; i < 14; i++) { const m = (lo + hi) / 2; below(m) ? hi = m : lo = m; } const p = at(hi); return [p[0], p[1]]; }
+      return null;
     }
     // Weltpunkt -> Bildschirm (0..1) oder null, wenn hinter der Kamera
     function project(x, y, z) {
@@ -111,7 +136,7 @@
     }
     const pan = (dx, dy) => { const k = cam.dist / canvas.clientHeight, c = Math.cos(cam.yaw), s = Math.sin(cam.yaw); cam.t[0] += (s * dx - c * dy) * k; cam.t[1] += (-c * dx - s * dy) * k; };
     const focus = (x, y, z, dist, yaw) => { cam.t = [x - origin[0], y - origin[1], z - origin[2]]; cam.dist = dist; cam.pitch = 0.32; if (yaw != null) cam.yaw = yaw; };
-    return { setMap, setScene, render, project, pan, focus, cam };
+    return { setMap, setScene, render, pick, project, pan, focus, cam };
   }
   root.View3D = { create };
 })(window);
