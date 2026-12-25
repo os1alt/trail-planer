@@ -5,7 +5,7 @@
 <title>Trail-Planer</title>
 <meta name="claude:search" content="Ein Planungswerkzeug für Bike-Trails. GPX-Fahrten und Geländemodelle importieren, die Linie auf einer Reliefkarte ziehen, Tables, Doubles, Drops und Roller setzen. Zeigt Tempo, Flugbahn, Airtime, Fallhöhe, Kurven und Erdmassen in Karte, 3D und Längsprofil. Ähnlich wie Software für Trailbau und Sprungberechnung.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="style.css?v=20261225g">
+<link rel="stylesheet" href="style.css?v=20261225h">
 </head>
 <body>
 <header>
@@ -20,15 +20,18 @@
       <div class="seg" id="modes" aria-label="Werkzeug">
         <button data-mode="move" title="Punkte ziehen, Ansicht drehen">Bewegen</button><button data-mode="draw" title="Linie verlängern">Zeichnen</button><button data-mode="add" title="Punkt in die Linie einfügen">Punkt +</button><button data-mode="del" title="Punkt löschen">Punkt −</button>
       </div>
-      <button id="water" aria-pressed="false">Wasser</button><button id="pov" aria-pressed="false" hidden>Fahrersicht</button><button id="back" hidden>Zurück zum Trail</button><button id="fit">Einpassen</button><button id="play" class="main">Fahrt abspielen</button>
+      <button id="ways" aria-pressed="false" title="Wege, Bäche und Namen aus OpenStreetMap">Wege</button><button id="ridesBtn" aria-pressed="false" hidden>Meine Fahrten</button><button id="water" aria-pressed="false">Wasser</button><button id="pov" aria-pressed="false" hidden>Fahrersicht</button><button id="back" hidden>Zurück zum Trail</button><button id="fit">Einpassen</button><button id="play" class="main">Fahrt abspielen</button>
     </div>
-    <div id="view"><canvas id="map" aria-label="Karte des Trails"></canvas><canvas id="gl" aria-label="3D-Ansicht" hidden></canvas><div id="tags"></div><button id="sharp" class="main" hidden>Ausschnitt scharf laden</button><p id="speed" hidden></p><p id="hint"></p><p id="credit"></p></div>
+    <div id="view"><canvas id="map" aria-label="Karte des Trails"></canvas><canvas id="gl" aria-label="3D-Ansicht" hidden></canvas><div id="names" aria-hidden="true"></div><div id="tags"></div><button id="sharp" class="main" hidden>Ausschnitt scharf laden</button><p id="speed" hidden></p><p id="hint"></p><p id="credit"></p></div>
     <div id="dock"><canvas id="chart" aria-label="Längsprofil mit Tempo"></canvas>
     <dl id="facts"></dl></div>
   </section>
   <aside>
     <details open><summary>Fahrten und Gelände</summary>
-      <div class="row"><label class="btn main">GPX laden<input id="fGpx" type="file" multiple></label><label class="btn">Eigenes Gelände laden<input id="fTerrain" type="file" multiple></label></div>
+      <div class="row"><label class="btn main">GPX oder Strava laden<input id="fGpx" type="file" multiple></label><label class="btn">Eigenes Gelände laden<input id="fTerrain" type="file" multiple></label></div>
+      <p id="rideInfo"></p>
+      <div id="rideBox" class="row" hidden><button id="rideHere">Meine Fahrten hier übernehmen</button><button id="rideDel">Strava-Daten löschen</button></div>
+      <details class="mini"><summary>So kommst du an deine Strava-Fahrten</summary><p>Auf strava.com im Browser: Einstellungen, Mein Konto, „Konto herunterladen oder löschen“, dann nur das Archiv anfordern und nichts löschen. Strava schickt dir einen Link per E-Mail. Die ZIP-Datei hier über „GPX oder Strava laden“ auswählen, ohne sie zu entpacken. Sie wird nur in deinem Browser gelesen und nirgends hochgeladen.</p></details>
       <div id="place"><label for="q">Oder Gegend laden: Ort oder Koordinaten</label><div class="row"><input id="q" type="search" placeholder="50.123, 9.456" autocomplete="off"><select id="size" aria-label="Kantenlänge"><option value="400">400 m</option><option value="800">800 m</option><option value="1200" selected>1,2 km</option><option value="2000">2 km</option><option value="3000">3 km</option><option value="5000">5 km</option></select><button id="go" type="button">Laden</button><button id="around" type="button">Umkreis 20 km</button></div></div>
       <div id="hits"></div>
       <label class="pick" for="base">Kartenbild <select id="base"></select></label>
@@ -70,6 +73,6 @@
   </div>
 </dialog>
 <article id="report"></article>
-<script src="core.js?v=20261225g"></script><script src="gpx.js?v=20261225g"></script><script src="maps.js?v=20261225g"></script><script src="view3d.js?v=20261225g"></script><script src="app.js?v=20261225g"></script>
+<script src="core.js?v=20261225h"></script><script src="gpx.js?v=20261225h"></script><script src="rides.js?v=20261225h"></script><script src="osm.js?v=20261225h"></script><script src="maps.js?v=20261225h"></script><script src="view3d.js?v=20261225h"></script><script src="app.js?v=20261225h"></script>
 </body>
 </html>

@@ -98,3 +98,6 @@ main{height:auto;flex:1;min-height:0;grid-template-rows:minmax(0,1fr);grid-templ
 @media (max-width:900px){#hint{bottom:48px;font-size:13px}#credit{font-size:12px;max-width:100%}}
 #sharp{position:absolute;z-index:1;left:50%;top:12px;transform:translateX(-50%);box-shadow:0 2px 12px #0008;white-space:nowrap}#sharp:disabled{opacity:1}
 @media screen and (min-width:901px){#sharp{top:64px}}
+#names{position:absolute;inset:0;overflow:hidden;pointer-events:none}#names span{position:absolute;left:0;top:0;font-size:13px;line-height:1.2;color:#fff;white-space:nowrap;text-shadow:0 0 3px #000,0 0 3px #000,0 1px 4px #000}#names .ort{font-size:15px;font-weight:700}
+.mini{border:0;padding:0}.mini summary{font-size:14px;font-weight:400;padding:6px 0;color:var(--soft);text-decoration:underline}#rideInfo{margin:8px 0}#rideInfo:empty{display:none}
+.check[hidden]{display:none!important}

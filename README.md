@@ -15,6 +15,7 @@ Dann `http://localhost:8000` öffnen.
 ## Ablauf
 
 1. **GPX laden:** eine oder mehrere Fahrten. Anfang und Ende kürzen, Leitfahrt wählen, übernehmen. Fahrten in gleicher Richtung werden gemittelt, der Rückweg nicht. Das passende Gelände lädt der Planer dabei aus dem Internet.
+   **Strava:** Der Komplettexport (ZIP, nicht entpacken) lässt sich an derselben Stelle laden. Der Planer merkt sich nur Fahrten im Umkreis von 25 km, zeigt sie als Linien und übernimmt auf Wunsch alle, die durch den Ausschnitt führen. Gelesen werden GPX, TCX und FIT, auch gepackt.
 2. **Oder Gegend laden:** Ort oder Koordinaten eingeben und die Linie selbst zeichnen, auf der Karte oder direkt im 3D-Gelände. Ausschnitte gehen bis 5 km Kantenlänge. Je größer, desto gröber: „Feines Gelände um den Trail laden“ holt danach die volle Genauigkeit rund um die Linie. Zum Suchen zeigt der Planer eine schnelle Vorschau. „Ausschnitt scharf laden“ holt die volle Schärfe für das, was gerade zu sehen ist. Schiebt man die Ansicht über den Rand hinaus, lädt „Diesen Ausschnitt laden“ das Gelände dort nach. „Umkreis 20 km“ zeigt die ganze Gegend in 3D, ein Tipp auf eine Stelle lädt dort das feine Gelände. Mit dem Ort im Link (`…/trail-planer/#Musterstadt`) startet der Planer direkt in dieser Übersicht. Wer ein eigenes Geländemodell hat, lädt es als `.asc` oder `.xyz` in UTM-Koordinaten (mehrere Kacheln möglich, ohne Zonen-Prefix wird Zone 32 angenommen, bis eine GPX-Fahrt etwas anderes zeigt).
 3. **Linie korrigieren:** Punkte ziehen, einfügen, löschen.
 4. **Sprünge setzen:** Table, Double, Drop oder Roller mit gemessenen Maßen. „Weite ans Tempo anpassen“ sucht die passende Länge.
@@ -36,6 +37,8 @@ Dann `http://localhost:8000` öffnen.
 | [basemap.de](https://basemap.de) | Kartenbild | nur Deutschland, wird in der Projektdatei mitgespeichert |
 
 „Waldboden aus Laserdaten“ zeigt das Gelände ohne Bäume: Wege, Gräben und Kanten im Wald, Mulden bläulich. Voreingestellt ist das einheitliche, sehr scharfe Luftbild von etwa Juni 2021 aus dem Esri-Archiv. „Winterbild“ zeigt den Wald ohne Laub, „Satellit aktuell“ die neueste Aufnahme mit Datum. Wichtig für Flächen mit Borkenkäferschäden: Dort hat sich seit 2021 viel verändert.
+
+**Hybridansicht:** „Wege“ legt Forstwege, Pfade, Bäche, Schutzgebiete und Namen aus OpenStreetMap über jedes Kartenbild. Antwortet der Dienst (Overpass) nicht, erscheint die normale OpenStreetMap-Karte halb durchsichtig.
 
 Kommt das NRW-Luftbild nicht von allein, öffnet „NRW-Luftbild öffnen“ den passenden Ausschnitt beim Landesdienst. Das gespeicherte Bild lässt sich danach in den Planer laden und bleibt im Projekt.
 
@@ -65,7 +68,9 @@ Die Ergebnisse sind eine Planungshilfe und ersetzen keine Prüfung vor Ort.
 | `core.js` | Gelände, Linie, Bauformen, Physik, Massen |
 | `gpx.js` | GPX lesen, UTM-Umrechnung, Fahrten mitteln |
 | `maps.js` | Höhen und Kartenbilder aus dem Internet |
+| `rides.js` | Strava-Export, FIT und TCX lesen |
+| `osm.js` | Wege aus OpenStreetMap für die Hybridansicht |
 | `view3d.js` | 3D-Ansicht (WebGL) |
 | `app.js` | Oberfläche, Import und Export |
 
-Tests: `node --test core.test.js gpx.test.js maps.test.js`
+Tests: `node --test core.test.js gpx.test.js maps.test.js rides.test.js osm.test.js`

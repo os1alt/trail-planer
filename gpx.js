@@ -86,6 +86,13 @@
     return out;
   }
 
+  // Anteil der Leitfahrt (0..1), den die andere Fahrt in gleicher Richtung mitfährt
+  function overlap(lead, other, maxDist = 15) {
+    const a = resample(lead.pts, 20), b = resample(other.pts, 5); let hit = 0;
+    for (let i = 0; i < a.length - 1; i++) { const p = a[i], hx = a[i + 1].x - p.x, hy = a[i + 1].y - p.y; for (let j = 0; j < b.length - 1; j++) if (Math.abs(b[j].x - p.x) < maxDist && Math.hypot(b[j].x - p.x, b[j].y - p.y) < maxDist && (b[j + 1].x - b[j].x) * hx + (b[j + 1].y - b[j].y) * hy > 0) { hit++; break; } }
+    return a.length > 1 ? hit / (a.length - 1) : 0;
+  }
+
   const median = a => { const b = a.filter(Number.isFinite).sort((p, q) => p - q), n = b.length; return n ? (b[(n - 1) >> 1] + b[n >> 1]) / 2 : NaN; };
 
   // Mittelt Fahrten entlang der Leitfahrt. from/to = Ausschnitt der Leitfahrt (0..1).
@@ -154,6 +161,6 @@
     return { nx, ny, cell, x0: x0 + ax, y0: y0 + ay, z, shift: { x: ax, y: ay }, coarse: true };
   }
 
-  root.Gpx = { parseGpx, toUtm, fromUtm, zoneOf, projection, localize, merge, simplify, terrainFromLine };
+  root.Gpx = { parseGpx, toUtm, fromUtm, zoneOf, projection, localize, overlap, merge, simplify, terrainFromLine };
   if (typeof module !== 'undefined') module.exports = root.Gpx;
 })(typeof window !== 'undefined' ? window : globalThis);

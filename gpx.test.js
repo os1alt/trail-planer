@@ -45,3 +45,7 @@ test('Gelände aus GPS-Höhe folgt dem Gefälle', () => {
   const t = G.terrainFromLine(G.merge([run(0, 0)], 0).line, 1000, 2000), at = (x, y) => t.z[Math.round((y - t.shift.y) / t.cell) * t.nx + Math.round((x - t.shift.x) / t.cell)];
   near(at(50, truth(50).y), 395, 1); near(at(150, truth(150).y), 385, 1);
 });
+test('Gleiche Strecke wird erkannt, Nachbartrail und Rückweg nicht', () => {
+  const a = run(1, 0); assert.ok(G.overlap(a, run(3, 2)) > 0.9); assert.ok(G.overlap(a, run(1, 60)) < 0.1);
+  const b = run(0, 1); b.pts.reverse(); b.pts.forEach(p => { p.d = b.len - p.d; }); assert.ok(G.overlap(a, b) < 0.1);
+});
