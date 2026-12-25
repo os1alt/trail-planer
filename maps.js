@@ -7,10 +7,12 @@
     { name: 'AWS Terrain Tiles', size: 256, max: 13, min: 10, url: (z, x, y) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`, link: 'https://github.com/tilezen/joerd/blob/master/docs/attribution.md', credit: 'Höhen: Tilezen/AWS' },
   ];
   const NRW = { zone: 32, box: [280000, 5577000, 532000, 5821000], link: 'https://www.bezreg-koeln.nrw.de/geobasis-nrw', credit: '© Geobasis NRW' };
+  const wayback = id => ({ sat: true, max: 20, tiles: 100, url: (z, x, y) => `https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/${id}/${z}/${y}/${x}`, link: 'https://livingatlas.arcgis.com/wayback/', credit: 'Bild: Esri Wayback, Geobasis NRW' });
   const BASE = {
-    // Stufe 20 ist im Waldgebiet eine eigene, einheitliche und viel schärfere Aufnahme als alles darunter
-    esri20: { near: 'esri', sat: true, gamma: 0.95, min: 20, max: 20, name: 'Luftbild scharf (Sommer, belaubt)' },
-    esri: { name: 'Satellit (Winter, gröber)', sat: true, gamma: 0.72, max: 19, tiles: 100, url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`, link: 'https://goto.arcgisonline.com/maps/World_Imagery', credit: 'Bild: Esri, Maxar, Earthstar Geographics' },
+    // Feste Stände aus dem Esri-Archiv (Wayback): im Oberbergischen über die ganze Region einheitlich, anders als der aktuelle Stand
+    luft21: { ...wayback(52930), name: 'Luftbild Juni 2021 (sehr scharf)', gamma: 0.95, note: 'Aufnahme um Juni 2021' },
+    winter: { ...wayback(10312), name: 'Winterbild ohne Laub (Archivstand 2022)', gamma: 0.85, note: 'Archivstand Februar 2022' },
+    esri: { name: 'Satellit aktuell', sat: true, gamma: 0.72, max: 19, tiles: 100, url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`, link: 'https://goto.arcgisonline.com/maps/World_Imagery', credit: 'Bild: Esri, Maxar, Earthstar Geographics' },
     laser: { name: 'Waldboden aus Laserdaten', local: true },
     nrwdop: { ...NRW, sat: true, gamma: 0.95, name: 'Luftbild NRW', wms: 'https://www.wms.nrw.de/geobasis/wms_nw_dop', layer: 'nw_dop_rgb', format: 'image/jpeg' },
     nrwdtk: { ...NRW, name: 'Topografische Karte NRW', wms: 'https://www.wms.nrw.de/geobasis/wms_nw_dtk10', layer: 'nw_dtk10_col', format: 'image/png' },
@@ -22,7 +24,6 @@
   const phone = typeof navigator !== 'undefined' && /Android|iPhone|iPad|Mobile/.test(navigator.userAgent || '');
   const px = t => !phone && Math.max(t.nx, t.ny) * t.cell > 1000 ? 4096 : 2048;
 
-  Object.assign(BASE.esri20, { url: BASE.esri.url, link: BASE.esri.link, credit: BASE.esri.credit });
 
   // Web-Mercator, normiert auf 0..1
   const merc = p => { const s = Math.sin(p.lat * Math.PI / 180); return { x: p.lon / 360 + 0.5, y: 0.5 - Math.atanh(s) / (2 * Math.PI) }; };
@@ -103,29 +104,37 @@
   }
 
   // Kartenbild passend zum Raster, Kantenlänge Zweierpotenz (für die 3D-Textur)
-  // So viele Kacheln der schärfsten Stufe lädt der Planer höchstens (PC: rund 1,2 km Kantenlänge)
-  const MOST = phone ? 900 : 2800, sharp = t => tilesIn(warp(t).box, 20).length <= MOST;
-  async function basemap(t, key, C = px(t), progress, base) { // base: Bild, das bis zum Eintreffen der Kacheln zu sehen ist
+  async function basemap(t, key, C = px(t)) {
     const src = BASE[key]; if (src.wms) return wms(t, src, C);
     const w = warp(t); let z = src.max;
-    const most = src.min ? MOST : src.tiles ? src.tiles * (C > 2048 ? 3 : 1) : 30;
+    const most = src.tiles ? src.tiles * (C > 2048 ? 3 : 1) : 30;
     while (tilesIn(w.box, z).length > most) z--;
-    if (z < src.min) throw new Error('Ausschnitt zu groß');
     const n = 2 ** z * 256, c = Object.assign(document.createElement('canvas'), { width: C, height: C }), g = c.getContext('2d');
     // Affine Abbildung Kachelpixel -> Bild aus drei Ecken (Nordwest, Nordost, Südwest)
     const o = w.f(0, w.H), a = w.f(w.W, w.H), b = w.f(0, 0), ax = (a.x - o.x) * n, ay = (a.y - o.y) * n, bx = (b.x - o.x) * n, by = (b.y - o.y) * n, det = (ax * by - bx * ay) / C;
-    g.fillStyle = '#ddd'; g.fillRect(0, 0, C, C); if (base) g.drawImage(base, 0, 0, C, C); g.setTransform(by / det, -ay / det, -bx / det, ax / det, 0, 0);
+    g.fillStyle = '#ddd'; g.fillRect(0, 0, C, C); g.setTransform(by / det, -ay / det, -bx / det, ax / det, 0, 0);
     let got = 0, failed = 0;
-    const todo = tilesIn(w.box, z), all = todo.length, mx = (w.box[0] + w.box[2]) / 2 * 2 ** z - 0.5, my = (w.box[1] + w.box[3]) / 2 * 2 ** z - 0.5, far = q => (q[1] - mx) ** 2 + (q[2] - my) ** 2;
+    const todo = tilesIn(w.box, z), mx = (w.box[0] + w.box[2]) / 2 * 2 ** z - 0.5, my = (w.box[1] + w.box[3]) / 2 * 2 ** z - 0.5, far = q => (q[1] - mx) ** 2 + (q[2] - my) ** 2;
     todo.sort((a, b) => far(b) - far(a)); // Mitte zuerst
     // Wenige Abrufe zugleich, zwei Wiederholungen: Einzelne Ausfälle sollen nicht die ganze Karte kosten
-    await Promise.all([...Array(src.min ? 24 : src.tiles ? 10 : 4)].map(async () => {
-      for (let q; (q = todo.pop());) for (let a = (progress && progress(1 - todo.length / all, c), 0); ; a++) try {
+    await Promise.all([...Array(src.tiles ? 24 : 4)].map(async () => {
+      for (let q; (q = todo.pop());) for (let a = 0; ; a++) try {
         const b2 = await image(src.url(...q)); if (b2) { got++; g.drawImage(b2, q[1] * 256 - o.x * n, q[2] * 256 - o.y * n, 256.5, 256.5); } break;
-      } catch (e) { if (e.message === 'abgebrochen') throw e; if (failed > 20 && !got) throw new Error('Kartenserver nicht erreichbar.'); if (a === 2 || (failed > 8 && !got)) { failed++; break; } await new Promise(r => setTimeout(r, 400 * (a + 1))); }
+      } catch { if (failed > 20 && !got) throw new Error('Kartenserver nicht erreichbar.'); if (a === 2 || (failed > 8 && !got)) { failed++; break; } await new Promise(r => setTimeout(r, 400 * (a + 1))); }
     }));
     if (!got) throw new Error(failed ? 'Kartenserver nicht erreichbar.' : 'Für diese Gegend gibt es hier keine Karte.');
     return { canvas: c, failed };
+  }
+
+  // Aufnahmedaten des aktuellen Satellitenbilds an fünf Stellen, z. B. ['03/2024', '03/2025']
+  async function dates(t) {
+    const W = (t.nx - 1) * t.cell, H = (t.ny - 1) * t.cell, out = new Set();
+    await Promise.all([[0.5, 0.5], [0.1, 0.1], [0.9, 0.1], [0.1, 0.9], [0.9, 0.9]].map(async ([a, b]) => {
+      const p = G.fromUtm(t.x0 % 1e6 + W * a, t.y0 + H * b, t.zone), d = 0.0005;
+      const r = await (await fetch(`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/identify?geometry=${p.lon},${p.lat}&geometryType=esriGeometryPoint&sr=4326&layers=all&tolerance=0&mapExtent=${p.lon - d},${p.lat - d},${p.lon + d},${p.lat + d}&imageDisplay=800,800,96&returnGeometry=false&f=json`, { signal: AbortSignal.timeout(12000) })).json();
+      const v = r.results && r.results[0] && String(r.results[0].attributes['DATE (YYYYMMDD)'] || ''); if (/^\d{8}$/.test(v)) out.add(v.slice(0, 6));
+    }));
+    return [...out].sort().map(v => v.slice(4) + '/' + v.slice(0, 4));
   }
 
   // „50.123, 9.456“ oder Ortsname (Suche bei OpenStreetMap/Nominatim)
@@ -137,6 +146,6 @@
     if (!r.length) throw new Error('Ort nicht gefunden.');
     return r.map(q => ({ lat: +q.lat, lon: +q.lon, name: String(q.display_name) }));
   }
-  root.Maps = { HEIGHTS, BASE, merc, warp, tilesIn, covers, wmsUrl, px, frame, fillHeights, terrain, basemap, find, phone, sharp };
+  root.Maps = { HEIGHTS, BASE, merc, warp, tilesIn, covers, wmsUrl, px, frame, fillHeights, terrain, basemap, find, phone, dates };
   if (typeof module !== 'undefined') module.exports = root.Maps;
 })(typeof window !== 'undefined' ? window : globalThis);

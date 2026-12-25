@@ -54,7 +54,7 @@
     try {
       const st = d.transaction('kv').objectStore('kv'), get = k => new Promise((ok, no) => { const r = st.get(k); r.onsuccess = () => ok(r.result); r.onerror = no; });
       const [terrain, p] = await Promise.all([get('terrain'), get('project')]);
-      if (terrain && p) { savedTerrain = terrain; if (terrain.map && !terrain.map.chosen && !terrain.map.url) terrain.map = firstMap(); /* früher waren andere Bilder voreingestellt */ return { ...p, terrain }; }
+      if (terrain && p) { savedTerrain = terrain; if (terrain.map && !Maps.BASE[terrain.map.key]) terrain.map = firstMap(terrain); if (terrain.map && !terrain.map.chosen && !terrain.map.url) terrain.map = firstMap(terrain); /* früher waren andere Bilder voreingestellt */ return { ...p, terrain }; }
     } catch { /* Beispiel laden */ }
     return null;
   }
@@ -136,31 +136,27 @@
     for (const o of $('base').options) o.disabled = !!o.value && !Maps.covers(o.value, t);
     texture(); paint(); if (!m) return;
     const show = (c, key) => { mapImg = c; shown = key; detail = null; texture(); tone(); credit(); paint(); }, wait = () => { $('credit').hidden = false; $('credit').append(document.createTextNode(' Kartenbild lädt …')); };
-    const src = Maps.BASE[m.key]; sharpening = !!src.near && Maps.sharp(t); if (src.local) return show(forestFloor(t), m.key); wait();
+    const src = Maps.BASE[m.key]; if (src.local) return show(forestFloor(t), m.key); wait();
     // Landesdienste antworten manchmal langsam oder gar nicht: Satellitenbild sofort zeigen, danach ersetzen
-    if ((src.wms || src.near) && !m.url) try { const r = await Maps.basemap(t, 'esri'); if (job !== mapJob) return; if (src.near && !Maps.sharp(t)) return show(r.canvas, m.key); show(r.canvas, 'esri'); wait(); loadScenery(); } catch { if (job !== mapJob) return; }
+    if (src.wms && !m.url) try { const r = await Maps.basemap(t, 'esri'); if (job !== mapJob) return; show(r.canvas, 'esri'); wait(); loadScenery(); } catch { if (job !== mapJob) return; }
     try {
-      let c, last = 0;
+      let c;
       if (m.url) { const i = new Image(); i.src = m.url; await i.decode(); c = squared(i, t); }
       else {
-        const r = await Maps.basemap(t, m.key, undefined, src.near && ((v, part) => {
-          if (job !== mapJob) throw new Error('abgebrochen');
-          $('credit').lastChild.data = ` Scharfes Bild lädt: ${Math.round(v * 100)} %`;
-          if (performance.now() - last > 2000 && v > 0.02) { last = performance.now(); mapImg = part; if (shown !== m.key) { shown = m.key; detail = null; } texture(); tone(); paint(); } // Zwischenstand zeigen
-        }), src.near && mapImg); if (job !== mapJob) return; c = r.canvas;
+        const r = await Maps.basemap(t, m.key); if (job !== mapJob) return; c = r.canvas;
         if (r.failed) note('Einige Kartenkacheln fehlen. Wähle das Kartenbild erneut, um sie nachzuladen.'); else if (src.embed) { m.url = c.toDataURL('image/jpeg', 0.85); savedTerrain = null; save(); }
       }
-      sharpening = false; if (job === mapJob) show(c, m.key);
+      if (job === mapJob) show(c, m.key);
     } catch (e) {
-      if (job !== mapJob) return; sharpening = false; credit();
-      if (src.wms || src.near) { $('base').value = shown || ''; return note(`${src.name} antwortet gerade nicht.${shown ? ` Du siehst ${Maps.BASE[shown].name}.` : ''}`); }
+      if (job !== mapJob) return; credit();
+      if (src.wms) { $('base').value = shown || ''; return note(`${src.name} antwortet gerade nicht.${shown ? ` Du siehst ${Maps.BASE[shown].name}.` : ''}`); }
       note(m.key === 'osm' && location.protocol === 'file:' ? 'OpenStreetMap liefert keine Karten an direkt geöffnete Dateien. Wähle ein anderes Kartenbild oder starte den Planer über einen Server (siehe README).' : `Das Kartenbild konnte nicht geladen werden. ${/keine Karte/.test(e.message) ? e.message : 'Das Gelände ist trotzdem da.'}`);
     }
   }
   // Bildaufbereitung und Hintergrund passend zum gezeigten Kartenbild
   function tone() {
-    if (!glv) return; const t = P.terrain, sat = !!(shown && Maps.BASE[shown].sat), whole = shown !== 'esri20' || Maps.sharp(t), gm = sat ? (whole ? Maps.BASE[shown].gamma : 0.8) : 0;
-    glv.setLook(gm, 0.8); glv.setBackdrop(sat && scenery && scenery.of === t ? scenery : null, t);
+    if (!glv) return; const t = P.terrain, sat = !!(shown && Maps.BASE[shown].sat), gm = sat ? Maps.BASE[shown].gamma : 0;
+    glv.setLook(gm, scenery && scenery.key !== 'esri' ? gm : 0.8); glv.setBackdrop(sat && scenery && scenery.of === t ? scenery : null, t);
   }
   // Waldboden: Laserhöhen ohne Bäume. Helligkeit aus Licht von vier Seiten, Farbe aus der Lage zur Umgebung (Rücken hell, Mulden und Gräben blau).
   function forestFloor(t) {
@@ -178,19 +174,19 @@
   }
 
   // Nahbild in höchster Schärfe rund um die Stelle, die gerade zu sehen ist
-  let sharpening = false; // solange das scharfe Bild lädt, kein Nahbild darüberlegen
   let detail = null, detailTimer = 0, detailTry = '';
   function placeDetail() { const t = P.terrain, W = (t.nx - 1) * t.cell, H = (t.ny - 1) * t.cell, d = detail; if (glv) glv.setDetail(d.canvas, d.x / W, 1 - (d.y + d.size) / H, d.size / W, d.size / H); }
   function wantDetail() { clearTimeout(detailTimer); detailTimer = setTimeout(loadDetail, 450); }
   async function loadDetail() {
-    const t = P.terrain, key = shown; if (!key || !Maps.BASE[key].sat || t.overview || stash || sharpening || (view === 'gl' ? !glv || glv.cam.dist > 1100 : cam.k < 0.7)) return;
-    const whole = Maps.sharp(t), size = key === 'esri20' ? (whole ? (Maps.phone ? 200 : 360) : (Maps.phone ? 500 : 900)) : Maps.phone ? 350 : 700, W = (t.nx - 1) * t.cell, H = (t.ny - 1) * t.cell; if (W < size || H < size) return;
+    const t = P.terrain, key = shown; if (!key || !Maps.BASE[key].sat || t.overview || stash || (view === 'gl' ? !glv || glv.cam.dist > 1100 : cam.k < 0.7)) return;
+    // Größe nach Entfernung: Das Nahbild deckt ab, was groß zu sehen ist
+    const dist = pov ? 200 : view === 'gl' ? glv.cam.dist : $('view').clientWidth / cam.k / 1.3, size = (dist < 260 ? 400 : dist < 520 ? 700 : 1000) / (Maps.phone ? 2 : 1), W = (t.nx - 1) * t.cell, H = (t.ny - 1) * t.cell; if (W < size * 1.2 && H < size * 1.2) return;
     let c = view === 'gl' ? glv.center() : [cam.x, cam.y];
     if (pov && D) c = xyAt(cursor ?? 0);
     if (D) { const xs = P.points.map(p => p.x), ys = P.points.map(p => p.y), a = Math.min(...xs), b = Math.max(...xs), e = Math.min(...ys), f = Math.max(...ys); if (b - a < size * 0.8 && f - e < size * 0.8 && Math.hypot((a + b) / 2 - c[0], (e + f) / 2 - c[1]) < size * 0.5) c = [(a + b) / 2, (e + f) / 2]; }
-    const x = T.clamp(c[0] - size / 2, 0, W - size), y = T.clamp(c[1] - size / 2, 0, H - size);
-    if (detail && detail.of === t && detail.key === key && Math.hypot(detail.x - x, detail.y - y) < size * 0.2) return;
-    const id = [key, Math.round(x / 50), Math.round(y / 50), t.x0, t.y0].join(); if (id === detailTry) return; detailTry = id;
+    const x = T.clamp(c[0] - size / 2, 0, Math.max(0, W - size)), y = T.clamp(c[1] - size / 2, 0, Math.max(0, H - size));
+    if (detail && detail.of === t && detail.key === key && detail.size === size && Math.hypot(detail.x - x, detail.y - y) < size * 0.2) return;
+    const id = [key, size, Math.round(x / 50), Math.round(y / 50), t.x0, t.y0].join(); if (id === detailTry) return; detailTry = id;
     try {
       const r = await Maps.basemap({ nx: 2, ny: 2, cell: size, x0: t.x0 + x, y0: t.y0 + y, zone: t.zone }, key, Maps.phone ? 2048 : 4096);
       if (P.terrain !== t || shown !== key || detailTry !== id) return; detail = { of: t, key, x, y, size, canvas: r.canvas }; placeDetail(); draw();
@@ -200,21 +196,26 @@
   // Umgebung bis zum Horizont, nur als Kulisse. Wird nicht gespeichert.
   let scenery = null, sceneryFor = null;
   async function loadScenery() {
-    const t = P.terrain; if (sceneryFor === t) return; sceneryFor = t; scenery = null; if (glv) glv.setBackdrop(null);
-    if (nonlocal || !t.zone || t.demo || t.overview || !t.online) return;
+    const t = P.terrain, same = shown === 'luft21' || shown === 'winter', key = same ? shown : 'esri'; if (scenery && scenery.of === t && scenery.key === key) return;
+    if (scenery && scenery.of !== t) { scenery = null; if (glv) glv.setBackdrop(null); }
+    if (nonlocal || !t.zone || t.demo || t.overview || !t.online || !shown || !Maps.BASE[shown].sat) return;
     const e = t.x0 % 1e6 + (t.nx - 1) * t.cell / 2, n = t.y0 + (t.ny - 1) * t.cell / 2, R = 7000;
     try {
-      const f = { nx: 281, ny: 281, cell: 50, x0: Math.floor(e - R), y0: Math.floor(n - R), zone: t.zone }, b = await Maps.terrain(f), r = await Maps.basemap(b, 'esri');
-      if (P.terrain !== t) return; // Ruhiger Hintergrund: ein Farbton, wenig Kontrast. Verdeckt auch, dass die groben Bilder aus vielen Aufnahmen bestehen.
-      const g = r.canvas.getContext('2d'), side = r.canvas.width; g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'color'; g.globalAlpha = 0.85; g.fillStyle = '#66755a'; g.fillRect(0, 0, side, side); g.globalCompositeOperation = 'source-over'; g.globalAlpha = 0.5; g.fillStyle = '#5f6e55'; g.fillRect(0, 0, side, side); g.globalAlpha = 1;
-      scenery = { of: t, terrain: b, canvas: r.canvas }; if (glv) glv.setBackdrop(scenery, t); tone(); paint();
+      const f = { nx: 281, ny: 281, cell: 50, x0: Math.floor(e - R), y0: Math.floor(n - R), zone: t.zone }, b = scenery ? scenery.terrain : await Maps.terrain(f), r = await Maps.basemap(b, key);
+      if (P.terrain !== t) return;
+      if (!same) { // Der aktuelle Stand ist ein Flickenteppich: als ruhigen, einfarbigen Hintergrund zeigen
+        const g = r.canvas.getContext('2d'), N = r.canvas.width; g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'color'; g.globalAlpha = 0.85; g.fillStyle = '#66755a'; g.fillRect(0, 0, N, N); g.globalCompositeOperation = 'source-over'; g.globalAlpha = 0.5; g.fillStyle = '#5f6e55'; g.fillRect(0, 0, N, N); g.globalAlpha = 1;
+      }
+      scenery = { of: t, key, terrain: b, canvas: r.canvas }; tone(); paint();
     } catch { /* dann ohne Kulisse */ }
   }
+  let taken = { of: null, text: '' }; const mapBusy = () => /lädt/.test($('credit').textContent);
   function credit() {
     const t = P.terrain, a = [t.online, shown && Maps.BASE[shown].credit && Maps.BASE[shown]].filter(Boolean);
-    $('credit').replaceChildren(...a.flatMap((c, i) => [i ? ', ' : '', el('a', { href: c.link, target: '_blank', rel: 'noopener', textContent: c.credit })])); $('credit').hidden = !a.length;
+    const age = shown && (Maps.BASE[shown].note || (shown === 'esri' && taken.of === t && taken.text)); if (shown === 'esri' && taken.of !== t && !t.demo) { taken = { of: t, text: '' }; Maps.dates(t).then(d => { if (d.length) { taken.text = 'Aufnahme ' + d.join(' und '); if (P.terrain === t && !mapBusy()) credit(); } }).catch(() => {}); }
+    $('credit').replaceChildren(...a.flatMap((c, i) => [i ? ', ' : '', el('a', { href: c.link, target: '_blank', rel: 'noopener', textContent: c.credit })]), age ? ` · ${age}` : ''); $('credit').hidden = !a.length;
   }
-  const firstMap = () => ({ key: 'esri20' });
+  const firstMap = t => ({ key: Maps.covers('luft21', t) ? 'luft21' : 'esri' });
   // Oberfläche für 3D: Kartenbild oder Relieffarbe mit Höhenlinien, auf Wunsch mit Wasserläufen
   function texture() {
     glDirty = true; if (!glv) return;
@@ -228,7 +229,7 @@
   }
   const nonlocal = !!window.claude || /(^|\.)claude/.test(location.hostname); // dort sind Abrufe fremder Server gesperrt
   $('base').append(...Object.entries(Maps.BASE).map(([k, b]) => el('option', { value: k, textContent: b.name })), el('option', { value: '', textContent: 'Nur Relief' }));
-  $('base').onchange = e => { P.terrain.map = e.target.value ? { key: e.target.value, chosen: true } : null; savedTerrain = null; save(); loadMap(); };
+  $('base').onchange = e => { P.terrain.map = e.target.value ? { key: e.target.value, chosen: true } : null; savedTerrain = null; save(); loadMap().then(loadScenery); };
   $('place').hidden = $('onlineRow').hidden = nonlocal; $('base').parentElement.hidden = nonlocal; $('offlineInfo').hidden = !nonlocal;
   // ---------- Übersicht: Umkreis von 20 km in 3D, Tippen lädt das feine Gelände ----------
   const HOME = 'trail-planer-ort', home = () => { try { return JSON.parse(localStorage.getItem(HOME)); } catch { return null; } };
@@ -237,7 +238,7 @@
     $('hits').replaceChildren(); if (p.lat < 0) return note('Online-Gelände gibt es im Planer bisher nur für die Nordhalbkugel.');
     note(`Umgebung von ${p.name.split(',')[0]} wird geladen …`); const R = 20000, zone = Gpx.zoneOf(p.lon), u = Gpx.toUtm(p.lat, p.lon, zone);
     try {
-      const t = await Maps.terrain(Maps.frame(u.x - R, u.y - R, u.x + R, u.y + R, zone)); t.overview = p.name.split(',')[0].slice(0, 60); t.map = { key: 'esri' };
+      const t = await Maps.terrain(Maps.frame(u.x - R, u.y - R, u.x + R, u.y + R, zone)); t.overview = p.name.split(',')[0].slice(0, 60); t.map = firstMap(t);
       try { localStorage.setItem(HOME, JSON.stringify({ lat: p.lat, lon: p.lon, name: p.name })); } catch { /* dann eben ohne Merken */ }
       stash ??= snap(); clearTimeout(saveTimer); P = { ...P, name: t.overview, terrain: t, points: [], features: [], measured: [] }; sel = -1; cursor = null; waterOn = false; $('water').setAttribute('aria-pressed', false); pov = false; $('pov').setAttribute('aria-pressed', false);
       $('back').hidden = false; terrainChanged(); update(); setView('gl'); $('note').hidden = true;
