@@ -129,14 +129,14 @@
     requestAnimationFrame(fitView);
   }
   // ---------- Online-Karten ----------
-  let mapImg = null, shown = null, mapJob = 0; // shown: Quelle des sichtbaren Bildes
+  let mapReady = false, mapImg = null, shown = null, mapJob = 0; // shown: Quelle des sichtbaren Bildes
   // Das Kartenbild hängt am Gelände (t.map), damit es bei „Rückgängig“ zum Gelände passt
   const squared = (i, t) => { const n = Math.min(Maps.px(t), Math.max(2048, i.naturalWidth)), c = el('canvas', { width: n, height: n }); c.getContext('2d').drawImage(i, 0, 0, n, n); return c; };
   async function loadMap() {
-    const t = P.terrain, job = ++mapJob, m = t.map; mapImg = shown = detail = null; glDirty = true; credit(); $('base').value = m ? m.key : ''; $('base').disabled = !t.zone || !!t.demo;
+    const t = P.terrain, job = ++mapJob, m = t.map; mapReady = false; mapImg = shown = detail = null; glDirty = true; credit(); $('base').value = m ? m.key : ''; $('base').disabled = !t.zone || !!t.demo;
     for (const o of $('base').options) o.disabled = !!o.value && !Maps.covers(o.value, t);
     texture(); paint(); if (!m) return;
-    const show = (c, key) => { mapImg = c; shown = key; detail = null; texture(); tone(); credit(); paint(); }, wait = () => { $('credit').hidden = false; $('credit').append(document.createTextNode(' Kartenbild lädt …')); };
+    const show = (c, key) => { mapReady = true; mapImg = c; shown = key; detail = null; texture(); tone(); credit(); paint(); }, wait = () => { $('credit').hidden = false; $('credit').append(document.createTextNode(' Kartenbild lädt …')); };
     const src = Maps.BASE[m.key]; if (src.local) return show(forestFloor(t), m.key); wait();
     // Landesdienste antworten manchmal langsam oder gar nicht: Satellitenbild sofort zeigen, danach ersetzen
     if (src.wms && !m.url) try { const r = await Maps.basemap(t, 'esri'); if (job !== mapJob) return; show(r.canvas, 'esri'); wait(); loadScenery(); } catch { if (job !== mapJob) return; }
@@ -144,8 +144,9 @@
       let c;
       if (m.url) { const i = new Image(); i.src = m.url; await i.decode(); c = squared(i, t); }
       else {
-        if (src.sat && !src.wms) try { const q = await Maps.basemap(t, m.key, 1024, t.overview ? 11 : 16); if (job !== mapJob) return; show(q.canvas, m.key); wait(); } catch { /* gleich kommt das richtige Bild */ }
-        const r = await Maps.basemap(t, m.key); if (job !== mapJob) return; c = r.canvas;
+        // Beim Suchen reicht eine schnelle Vorschau. Richtig scharf wird es erst über den Knopf (m.sharp).
+        if (src.sat && !src.wms) { const q = await Maps.basemap(t, m.key, 2048, 17); if (job !== mapJob) return; show(q.canvas, m.key); if (t.overview || !m.sharp) return; wait(); }
+        const r = await Maps.basemap(t, m.key, undefined, undefined, v => { if (job === mapJob) busyText(v); }); if (job !== mapJob) return; c = r.canvas;
         if (r.failed) note('Einige Kartenkacheln fehlen. Wähle das Kartenbild erneut, um sie nachzuladen.'); else if (src.embed) { m.url = c.toDataURL('image/jpeg', 0.85); savedTerrain = null; save(); }
       }
       if (job === mapJob) show(c, m.key);
@@ -176,24 +177,51 @@
   }
 
   // Nahbild in höchster Schärfe rund um die Stelle, die gerade zu sehen ist
-  let detail = null, detailTimer = 0, detailTry = '';
+  let detail = null;
   function placeDetail() { const t = P.terrain, W = (t.nx - 1) * t.cell, H = (t.ny - 1) * t.cell, d = detail; if (glv) glv.setDetail(d.canvas, d.x / W, 1 - (d.y + d.size) / H, d.size / W, d.size / H); }
-  function wantDetail() { clearTimeout(detailTimer); detailTimer = setTimeout(loadDetail, 450); }
+  const focus = () => pov && D ? xyAt(cursor ?? 0) : view === 'gl' && glv ? glv.center() : [cam.x, cam.y];
+  const viewSize = () => pov ? 200 : view === 'gl' && glv ? glv.cam.dist : $('view').clientWidth / cam.k / 1.3; // etwa so viele Meter sind zu sehen
+  // Welches Nahbild würde die aktuelle Ansicht sichtbar schärfer machen? null = keins
+  function detailPlan() {
+    const t = P.terrain, key = shown; if (!key || !mapImg || !Maps.BASE[key].sat || t.overview) return null;
+    const dist = viewSize(), size = (dist < 260 ? 400 : dist < 520 ? 700 : 1000) / (Maps.phone ? 2 : 1), W = (t.nx - 1) * t.cell, H = (t.ny - 1) * t.cell;
+    if (W < size * 1.2 && H < size * 1.2 || dist > 1100 || Math.max(W, H) / Math.max(mapImg.width, Maps.px(t)) < size / (Maps.phone ? 2048 : 4096) * 1.6) return null;
+    const c = focus(), x = T.clamp(c[0] - size / 2, 0, Math.max(0, W - size)), y = T.clamp(c[1] - size / 2, 0, Math.max(0, H - size));
+    if (detail && detail.of === t && detail.key === key && detail.size <= size && Math.hypot(detail.x + detail.size / 2 - x - size / 2, detail.y + detail.size / 2 - y - size / 2) < detail.size * 0.25) return null;
+    return { t, key, x, y, size };
+  }
   async function loadDetail() {
-    const t = P.terrain, key = shown; if (!key || !Maps.BASE[key].sat || t.overview || stash || (view === 'gl' ? !glv || glv.cam.dist > 1100 : cam.k < 0.7)) return;
-    // Größe nach Entfernung: Das Nahbild deckt ab, was groß zu sehen ist
-    const dist = pov ? 200 : view === 'gl' ? glv.cam.dist : $('view').clientWidth / cam.k / 1.3, size = (dist < 260 ? 400 : dist < 520 ? 700 : 1000) / (Maps.phone ? 2 : 1), W = (t.nx - 1) * t.cell, H = (t.ny - 1) * t.cell; if (W < size * 1.2 && H < size * 1.2) return;
-    if (mapBusy() || Math.max(W, H) / mapImg.width < size / (Maps.phone ? 2048 : 4096) * 1.6) return; // lohnt nur, wenn es sichtbar schärfer wird
-    let c = view === 'gl' ? glv.center() : [cam.x, cam.y];
-    if (pov && D) c = xyAt(cursor ?? 0);
-    if (D) { const xs = P.points.map(p => p.x), ys = P.points.map(p => p.y), a = Math.min(...xs), b = Math.max(...xs), e = Math.min(...ys), f = Math.max(...ys); if (b - a < size * 0.8 && f - e < size * 0.8 && Math.hypot((a + b) / 2 - c[0], (e + f) / 2 - c[1]) < size * 0.5) c = [(a + b) / 2, (e + f) / 2]; }
-    const x = T.clamp(c[0] - size / 2, 0, Math.max(0, W - size)), y = T.clamp(c[1] - size / 2, 0, Math.max(0, H - size));
-    if (detail && detail.of === t && detail.key === key && detail.size === size && Math.hypot(detail.x - x, detail.y - y) < size * 0.2) return;
-    const id = [key, size, Math.round(x / 50), Math.round(y / 50), t.x0, t.y0].join(); if (id === detailTry) return; detailTry = id;
+    const p = detailPlan(); if (!p) return; const { t, key, x, y, size } = p;
+    const r = await Maps.basemap({ nx: 2, ny: 2, cell: size, x0: t.x0 + x, y0: t.y0 + y, zone: t.zone }, key, Maps.phone ? 2048 : 4096, undefined, busyText);
+    if (P.terrain !== t || shown !== key) return; detail = { of: t, key, x, y, size, canvas: r.canvas }; if (view === 'gl') placeDetail(); paint();
+  }
+
+  // Knopf „Ausschnitt scharf laden“: macht genau das scharf, was gerade zu sehen ist
+  let sharpening = false;
+  const busyText = v => { if (sharpening) $('sharp').textContent = `Lädt … ${Math.round(v * 100)} %`; };
+  const beyond = () => { const t = P.terrain, c = focus(); return c[0] < 0 || c[1] < 0 || c[0] > (t.nx - 1) * t.cell || c[1] > (t.ny - 1) * t.cell; };
+  function sharpButton() {
+    const b = $('sharp'), t = P.terrain; b.disabled = sharpening; if (sharpening) return;
+    const sat = shown && Maps.BASE[shown].sat, off = !nonlocal && t.online && !pov && beyond();
+    b.hidden = nonlocal || !(t.overview || off || (mapReady && sat && t.map && ((!t.map.sharp && !t.map.url && !Maps.BASE[t.map.key].wms) || detailPlan())));
+    b.textContent = t.overview || off ? 'Diesen Ausschnitt laden' : 'Ausschnitt scharf laden';
+  }
+  $('sharp').onclick = async () => {
+    if (sharpening) return; const t = P.terrain; sharpening = true; $('sharp').disabled = true; $('sharp').textContent = 'Lädt …';
     try {
-      const r = await Maps.basemap({ nx: 2, ny: 2, cell: size, x0: t.x0 + x, y0: t.y0 + y, zone: t.zone }, key, Maps.phone ? 2048 : 4096);
-      if (P.terrain !== t || shown !== key || detailTry !== id) return; detail = { of: t, key, x, y, size, canvas: r.canvas }; placeDetail(); draw();
-    } catch { /* dann bleibt das normale Bild */ }
+      if (t.overview || beyond()) await moveArea();
+      if (P.terrain.overview) return;
+      const m = P.terrain.map; if (m && !m.sharp && !m.url && Maps.BASE[m.key].sat && !Maps.BASE[m.key].wms) { m.sharp = true; savedTerrain = null; save(); await loadMap(); }
+      loadScenery(); await loadDetail();
+    } catch (e) { note(e.message || 'Das scharfe Bild konnte nicht geladen werden.'); } finally { sharpening = false; paint(); }
+  };
+  // Gelände für die sichtbare Stelle holen. Eine vorhandene Strecke bleibt erhalten, wenn beides zusammen höchstens 5 km misst.
+  async function moveArea() {
+    const t = P.terrain, e0 = t.x0 % 1e6, c = focus(), h = T.clamp(viewSize() * 0.6, 400, Maps.phone ? 1000 : 1500); let b = [c[0] - h, c[1] - h, c[0] + h, c[1] + h];
+    if (!stash && P.points.length) { const xs = P.points.map(p => p.x), ys = P.points.map(p => p.y); b = [Math.min(b[0], ...xs.map(x => x - 100)), Math.min(b[1], ...ys.map(y => y - 100)), Math.max(b[2], ...xs.map(x => x + 100)), Math.max(b[3], ...ys.map(y => y + 100))]; if (b[2] - b[0] > 5000 || b[3] - b[1] > 5000) throw new Error('Diese Stelle ist zu weit von deiner Strecke entfernt. Leere zuerst die Linie oder sichere das Projekt.'); }
+    const n = await Maps.terrain(Maps.frame(e0 + b[0], t.y0 + b[1], e0 + b[2], t.y0 + b[3], t.zone)); if (P.terrain !== t) return;
+    const at = [e0 + c[0] - n.x0, t.y0 + c[1] - n.y0], fresh = !P.points.length || !!stash; closeOverview(); n.map = t.map && Maps.covers(t.map.key, n) && !t.map.url ? { key: t.map.key, chosen: t.map.chosen } : firstMap(n);
+    adopt(n); setView(view); if (fresh && !P.points.length) setMode('draw'); fitView(); if (P.points.length && view === 'gl') requestAnimationFrame(() => requestAnimationFrame(() => { if (glv) glv.focus(at[0], at[1], T.heightAt(n, ...at), 600); paint(); }));
   }
 
   // Umgebung bis zum Horizont, nur als Kulisse. Wird nicht gespeichert.
@@ -232,7 +260,7 @@
   }
   const nonlocal = !!window.claude || /(^|\.)claude/.test(location.hostname); // dort sind Abrufe fremder Server gesperrt
   $('base').append(...Object.entries(Maps.BASE).map(([k, b]) => el('option', { value: k, textContent: b.name })), el('option', { value: '', textContent: 'Nur Relief' }));
-  $('base').onchange = e => { P.terrain.map = e.target.value ? { key: e.target.value, chosen: true } : null; savedTerrain = null; save(); loadMap().then(loadScenery); };
+  $('base').onchange = e => { P.terrain.map = e.target.value ? { key: e.target.value, chosen: true, sharp: !!(P.terrain.map && P.terrain.map.sharp) } : null; savedTerrain = null; save(); loadMap().then(loadScenery); };
   $('place').hidden = $('onlineRow').hidden = nonlocal; $('base').parentElement.hidden = nonlocal; $('offlineInfo').hidden = !nonlocal;
   // ---------- Übersicht: Umkreis von 20 km in 3D, Tippen lädt das feine Gelände ----------
   const HOME = 'trail-planer-ort', home = () => { try { return JSON.parse(localStorage.getItem(HOME)); } catch { return null; } };
@@ -296,7 +324,7 @@
   function draw() {
     const pos = rideT != null && S ? at(rideT) : null;
     if (view === 'map') drawMap(pos); else draw3d(pos);
-    drawChart(pos); drawTags(); drawCross(pos); if (!pos) wantDetail();
+    drawChart(pos); drawTags(); drawCross(pos); if (!pos) sharpButton();
     $('speed').hidden = !pos; if (pos) $('speed').textContent = kmh(pos.v);
     $('hint').textContent = stash ? 'Tippe auf eine Stelle, um dort das feine Gelände zu laden. ' + (touch ? 'Ein Finger dreht, zwei Finger verschieben und zoomen.' : 'Linke Maustaste verschiebt, rechte dreht, Mausrad zoomt.') : pos ? `Station ${num(pos.s, 0)} m${pos.air ? ', in der Luft' : ''}` : view === 'gl' && pov ? 'Tippe ins Höhenprofil, um die Stelle zu wechseln' : view === 'gl' && mode === 'move' ? touch ? 'Ein Finger dreht, zwei Finger verschieben und zoomen. Punkte lassen sich ziehen.' : 'Linke Maustaste verschiebt, rechte dreht, Mausrad zoomt. Punkte lassen sich ziehen.'
       : { move: 'Punkte ziehen, Karte verschieben, mit Mausrad oder zwei Fingern zoomen', draw: P.points.length ? 'Tippe ins Gelände, um die Linie zu verlängern' : 'Tippe ins Gelände, um den Startpunkt oben zu setzen', add: 'Tippe auf die Linie, um einen Punkt einzufügen', del: 'Tippe auf einen Punkt, um ihn zu löschen' }[mode];

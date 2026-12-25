@@ -83,7 +83,8 @@ header .tog[aria-pressed=true]{background:#fff;color:#3a2a20;border-color:#fff}
 #facts:empty{min-height:0;padding:0}
 @media screen and (min-width:901px){
 header{padding:5px 16px}header button{min-height:38px;padding:5px 14px}h1 input{min-height:38px}
-main{height:calc(100% - 48px);grid-template-columns:minmax(0,1fr) 360px}
+body{display:flex;flex-direction:column;overflow:hidden}
+main{height:auto;flex:1;min-height:0;grid-template-rows:minmax(0,1fr);grid-template-columns:minmax(0,1fr) 360px}
 .nomenu main{grid-template-columns:minmax(0,1fr)}.nomenu aside{display:none}
 .stage{position:relative;display:block;--dock:234px}:is(.nodock,.noline) .stage{--dock:0px}
 #view{position:absolute;inset:0}
@@ -95,3 +96,5 @@ main{height:calc(100% - 48px);grid-template-columns:minmax(0,1fr) 360px}
 }
 @media (max-width:900px){#tMenu,#full{display:none}.nodock #dock{display:none}}
 @media (max-width:900px){#hint{bottom:48px;font-size:13px}#credit{font-size:12px;max-width:100%}}
+#sharp{position:absolute;z-index:1;left:50%;top:12px;transform:translateX(-50%);box-shadow:0 2px 12px #0008;white-space:nowrap}#sharp:disabled{opacity:1}
+@media screen and (min-width:901px){#sharp{top:64px}}

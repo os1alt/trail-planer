@@ -104,7 +104,7 @@
   }
 
   // Kartenbild passend zum Raster, Kantenlänge Zweierpotenz (für die 3D-Textur)
-  async function basemap(t, key, C = px(t), zMax = 99) {
+  async function basemap(t, key, C = px(t), zMax = 99, progress = null) {
     const src = BASE[key]; if (src.wms) return wms(t, src, C);
     const w = warp(t); let z = Math.min(src.max, zMax);
     const most = src.tiles ? src.tiles * (C > 2048 ? 3 : 1) : 30;
@@ -118,11 +118,11 @@
     let direct = null;
     if (src.archive) try { const q = tilesIn(w.box, z), p = q[q.length >> 1], x = await fetch(src.url(...p)), end = `/${p[0]}/${p[2]}/${p[1]}`; if (x.ok && x.redirected && x.url.endsWith(end)) direct = x.url.slice(0, -end.length); } catch { /* dann eben mit Umweg */ }
     const load = async q => { if (direct) try { const b = await image(`${direct}/${q[0]}/${q[2]}/${q[1]}`); if (b) return b; } catch { /* Umweg versuchen */ } return image(src.url(...q)); };
-    const todo = tilesIn(w.box, z), mx = (w.box[0] + w.box[2]) / 2 * 2 ** z - 0.5, my = (w.box[1] + w.box[3]) / 2 * 2 ** z - 0.5, far = q => (q[1] - mx) ** 2 + (q[2] - my) ** 2;
+    const todo = tilesIn(w.box, z), mx = (w.box[0] + w.box[2]) / 2 * 2 ** z - 0.5, my = (w.box[1] + w.box[3]) / 2 * 2 ** z - 0.5, far = q => (q[1] - mx) ** 2 + (q[2] - my) ** 2, all = todo.length;
     todo.sort((a, b) => far(b) - far(a)); // Mitte zuerst
     // Wenige Abrufe zugleich, zwei Wiederholungen: Einzelne Ausfälle sollen nicht die ganze Karte kosten
     await Promise.all([...Array(src.tiles ? 24 : 4)].map(async () => {
-      for (let q; (q = todo.pop());) for (let a = 0; ; a++) try {
+      for (let q; (q = todo.pop()); progress && progress(1 - todo.length / all)) for (let a = 0; ; a++) try {
         const b2 = await load(q); if (b2) { got++; g.drawImage(b2, q[1] * 256 - o.x * n, q[2] * 256 - o.y * n, 256.5, 256.5); } break;
       } catch { if (failed > 20 && !got) throw new Error('Kartenserver nicht erreichbar.'); if (a === 2 || (failed > 8 && !got)) { failed++; break; } await new Promise(r => setTimeout(r, 400 * (a + 1))); }
     }));
