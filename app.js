@@ -123,7 +123,7 @@
         for (let e = 0; e + 1 < p.length; e += 2) { contour.moveTo(...p[e]); contour.lineTo(...p[e + 1]); }
       }
     }
-    glFresh = true; rideT = null; loadMap();
+    glFresh = true; rideT = null; loadMap().then(loadScenery);
     if (scrollY) scrollTo({ top: 0 }); // am Handy steht die Karte über den Eingaben
     requestAnimationFrame(fitView);
   }
@@ -152,6 +152,17 @@
       if (src.wms) { $('base').value = shown || ''; return note(`${src.name} antwortet gerade nicht.${shown ? ` Du siehst ${Maps.BASE[shown].name}.` : ''}`); }
       note(m.key === 'osm' && location.protocol === 'file:' ? 'OpenStreetMap liefert keine Karten an direkt geöffnete Dateien. Wähle ein anderes Kartenbild oder starte den Planer über einen Server (siehe README).' : `Das Kartenbild konnte nicht geladen werden. ${/keine Karte/.test(e.message) ? e.message : 'Das Gelände ist trotzdem da.'}`);
     }
+  }
+  // Umgebung bis zum Horizont, nur als Kulisse. Wird nicht gespeichert.
+  let scenery = null;
+  async function loadScenery() {
+    const t = P.terrain; if (scenery && scenery.of === t) return; scenery = null; if (glv) glv.setBackdrop(null);
+    if (nonlocal || !t.zone || t.demo || t.overview || !t.online) return;
+    const e = t.x0 % 1e6 + (t.nx - 1) * t.cell / 2, n = t.y0 + (t.ny - 1) * t.cell / 2, R = 7000;
+    try {
+      const f = { nx: 281, ny: 281, cell: 50, x0: Math.floor(e - R), y0: Math.floor(n - R), zone: t.zone }, b = await Maps.terrain(f), r = await Maps.basemap(b, 'esri');
+      if (P.terrain !== t) return; scenery = { of: t, terrain: b, canvas: r.canvas }; if (glv) glv.setBackdrop(scenery, t); paint();
+    } catch { /* dann ohne Kulisse */ }
   }
   function credit() {
     const t = P.terrain, a = [t.online, shown && Maps.BASE[shown]].filter(Boolean);
@@ -209,7 +220,7 @@
   function fitView() {
     const c = $('view'), t = P.terrain, xs = P.points.length > 1 ? P.points.map(p => p.x) : [0, (t.nx - 1) * t.cell], ys = P.points.length > 1 ? P.points.map(p => p.y) : [0, (t.ny - 1) * t.cell];
     const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-    cam.x = (x0 + x1) / 2; cam.y = (y0 + y1) / 2; cam.k = Math.min(c.clientWidth / (x1 - x0 + 24), c.clientHeight / (y1 - y0 + 24)); glFresh = true; glDirty = true; paint();
+    cam.x = (x0 + x1) / 2; cam.y = (y0 + y1) / 2; const h = covered(); cam.k = Math.min(c.clientWidth / (x1 - x0 + 24), (c.clientHeight - h - 60) / (y1 - y0 + 24)); cam.y -= (h / 2 - 30) / cam.k; glFresh = true; glDirty = true; paint();
   }
   // Fließwege werden erst berechnet, wenn sie gebraucht werden; erfundene GPS-Höhen taugen dafür nicht
   const WATER_MIN = 500, waters = new WeakMap();
@@ -284,15 +295,17 @@
     return { eye: [a[0], a[1], z], target: [a[0] + dx, a[1] + dy, eyeZ] };
   }
   $('pov').onclick = () => { pov = !pov; eyeZ = null; $('pov').setAttribute('aria-pressed', pov); paint(); };
+  // Höhe, die das schwebende Profil unten verdeckt
+  const covered = () => { const v = $('view').getBoundingClientRect(), d = $('dock').getBoundingClientRect(); return d.height && d.top < v.bottom ? v.bottom - d.top : 0; };
   function draw3d(pos) {
     const c = $('gl'), r = Math.min(2, devicePixelRatio || 1), w = Math.round(c.clientWidth * r), h = Math.round(c.clientHeight * r);
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-    if (!glv) { glv = View3D.create(c); if (glv) texture(); }
+    if (!glv) { glv = View3D.create(c); if (glv) { texture(); if (scenery && scenery.of === P.terrain) glv.setBackdrop(scenery, P.terrain); } }
     if (!glv) { note('3D ist in diesem Browser nicht verfügbar (WebGL fehlt).'); setView('map'); return; }
     const busy = drag && drag.point >= 0 && drag.moved; // beim Ziehen nur die Linie als Vorschau zeichnen
-    if (glDirty && !busy && (SEC || !D)) { glv.setScene(P.terrain, D, SEC, S ? S.jumps : [], speedRgb, S, !glFresh); glDirty = glFresh = false; }
+    if (glDirty && !busy && (SEC || !D)) { glv.setScene(P.terrain, D, SEC, S ? S.jumps : [], speedRgb, S, !glFresh); if (glFresh && D) { const h = covered(); glv.cam.dist *= 1 + 1.8 * h / $('view').clientHeight; glv.pan(0, -h / 2 / Math.sin(glv.cam.pitch)); } glDirty = glFresh = false; }
     const here = pos || (pov && D ? { s: cursor ?? 0, z: T.zAt(D, cursor ?? 0) } : null);
-    glv.render(pos ? [...xyAt(pos.s), pos.z] : null, pov && here ? riderView(here) : null, pov || pos ? {} : { points: P.points.map(p => [p.x, p.y, T.heightAt(P.terrain, p.x, p.y) + 0.4]), line: busy && D ? Array.from({ length: Math.ceil(D.n / 5) }, (_, i) => [D.x[i * 5], D.y[i * 5], D.z[i * 5] + 0.4]) : null });
+    glv.render(pos ? [...xyAt(pos.s), pos.z] : null, pov && here ? riderView(here) : null, pov ? {} : { route: D && !busy ? Array.from({ length: Math.ceil(D.n / 10) }, (_, i) => [D.x[i * 10], D.y[i * 10], D.z[i * 10], speedRgb(S.speed[i * 10])]) : null, points: pos ? [] : P.points.map(p => [p.x, p.y, T.heightAt(P.terrain, p.x, p.y) + 0.4]), line: busy && D ? Array.from({ length: Math.ceil(D.n / 5) }, (_, i) => [D.x[i * 5], D.y[i * 5], D.z[i * 5] + 0.4]) : null });
   }
   const tagEls = [];
   function drawTags() {
@@ -310,6 +323,7 @@
 
   let chartX = null;
   function drawChart(pos) {
+    document.body.classList.toggle('noline', !D); if (!$('chart').clientWidth) return;
     const c = $('chart'), g = fitCanvas(c), W = c.clientWidth, H = c.clientHeight, L = 46, R = W - 14, zT = 22, zB = H * 0.6, vT = H * 0.7, vB = H - 24;
     const ink = css('--ink'), soft = css('--soft'), line = css('--line'), soil = css('--soil'), tape = css('--tape');
     g.font = '13px system-ui'; g.fillStyle = soft;
@@ -655,6 +669,13 @@ ${t.zone && !t.demo ? `<CoordinateSystem desc="ETRS89 / UTM ${t.zone}N" epsgCode
   $('blank').onclick = () => { closeOverview(); remember(); P.points = []; P.features = []; P.measured = []; sel = -1; cursor = null; update(); setMode('draw'); };
 
   // ---------- Start ----------
+  // Leisten ein- und ausblenden, Auswahl merken
+  for (const [id, cls] of [['tMenu', 'nomenu'], ['tDock', 'nodock']]) {
+    const key = 'trail-planer-' + cls, set = v => { document.body.classList.toggle(cls, v); $(id).setAttribute('aria-pressed', !v); };
+    let v = false; try { v = localStorage.getItem(key) === '1'; } catch { /* egal */ } set(v);
+    $(id).onclick = () => { const n = !document.body.classList.contains(cls); set(n); try { localStorage.setItem(key, n ? '1' : '0'); } catch { /* egal */ } };
+  }
+  $('full').onclick = () => { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.().catch(() => note('Vollbild ist in dieser Ansicht nicht möglich.')); };
   const ro = new ResizeObserver(() => paint()); ro.observe($('view')); ro.observe($('chart'));
   new MutationObserver(() => { paint(); if (P) panel(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   P = demo(); compute(true); terrainChanged(); setMode('move'); setView('gl'); panel();

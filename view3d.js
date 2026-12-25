@@ -1,8 +1,8 @@
 // Kleiner WebGL-Renderer für Gelände, Trail und Flugbahnen. Keine Bibliothek nötig.
 (function (root) {
   'use strict';
-  const VS = 'attribute vec3 p;attribute vec4 c;uniform mat4 m;uniform vec4 q;varying vec4 k;varying vec2 t;void main(){t=(p.xy+q.xy)*q.zw;gl_Position=m*vec4(p,1.);gl_PointSize=14.;k=c;}';
-  const FS = 'precision mediump float;varying vec4 k;varying vec2 t;uniform sampler2D s;void main(){gl_FragColor=vec4(k.rgb*mix(vec3(1.),texture2D(s,vec2(t.x,1.-t.y)).rgb,k.a),1.);}';
+  const VS = 'attribute vec3 p;attribute vec4 c;uniform mat4 m;uniform vec4 q;varying vec4 k;varying vec2 t;varying float d;uniform float z;void main(){t=(p.xy+q.xy)*q.zw;gl_Position=m*vec4(p,1.);gl_PointSize=z;k=c;d=gl_Position.w;}';
+  const FS = 'precision mediump float;varying vec4 k;varying vec2 t;varying float d;uniform sampler2D s;uniform vec2 f;void main(){if(k.a<-.5){float r=length(gl_PointCoord-.5);if(r>.5)discard;gl_FragColor=vec4(r>.34?1.-k.rgb:k.rgb,1.);return;}vec3 c=k.rgb*mix(vec3(1.),texture2D(s,vec2(t.x,1.-t.y)).rgb,k.a);gl_FragColor=vec4(mix(c,vec3(.80,.87,.91),smoothstep(f.x,f.y,d)),1.);}';
   const mul = (a, b) => { const o = new Array(16); for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + j] * b[i * 4 + k]; o[i * 4 + j] = s; } return o; };
   const norm = a => { const l = Math.hypot(...a) || 1; return a.map(v => v / l); };
   const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -15,12 +15,13 @@
     const prog = gl.createProgram();
     for (const [t, src] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]]) { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(prog, s); }
     gl.linkProgram(prog); gl.useProgram(prog); gl.enable(gl.DEPTH_TEST);
-    const P = gl.getAttribLocation(prog, 'p'), C = gl.getAttribLocation(prog, 'c'), M = gl.getUniformLocation(prog, 'm'), Q = gl.getUniformLocation(prog, 'q');
-    const tex = gl.createTexture(), aniso = gl.getExtension('EXT_texture_filter_anisotropic'); let img = null, uv = [0, 0, 1, 1];
-    const EARTH = [0.56, 0.4, 0.28, 0], ground = () => img ? [1.02, 1.02, 1.02, 1] : [0.5, 0.56, 0.36, 0];
+    const P = gl.getAttribLocation(prog, 'p'), C = gl.getAttribLocation(prog, 'c'), M = gl.getUniformLocation(prog, 'm'), Q = gl.getUniformLocation(prog, 'q'), Z = gl.getUniformLocation(prog, 'z'), F = gl.getUniformLocation(prog, 'f');
+    const tex = gl.createTexture(), texBack = gl.createTexture(), aniso = gl.getExtension('EXT_texture_filter_anisotropic'); let img = null, uv = [0, 0, 1, 1];
+    const EARTH = [0.56, 0.4, 0.28, 0], ground = () => img ? [1.2, 1.2, 1.2, 1] : [0.5, 0.56, 0.36, 0];
     // c.a = Anteil der Kartentextur
-    function setMap(c) {
-      img = c; gl.bindTexture(gl.TEXTURE_2D, tex);
+    function setMap(c) { img = c; fillTex(tex, c); }
+    function fillTex(target, c) {
+      gl.bindTexture(gl.TEXTURE_2D, target);
       if (!c) { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, 1, 1, 0, gl.RGB, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255])); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); return; }
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, c); gl.generateMipmap(gl.TEXTURE_2D);
       for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
@@ -29,7 +30,7 @@
     setMap(null);
     gl.enableVertexAttribArray(P); gl.enableVertexAttribArray(C);
     const cam = { yaw: -2.2, pitch: 0.5, dist: 60, t: [0, 0, 0] };
-    let meshes = [], outer = null, origin = [0, 0, 0], mat = null, dyn = null;
+    let meshes = [], outer = null, scene2 = null, size = 1000, over = false, origin = [0, 0, 0], mat = null, dyn = null;
 
     const upload = (mode, pos, col, idx) => {
       const buf = (t, d) => { const b = gl.createBuffer(); gl.bindBuffer(t, b); gl.bufferData(t, d, gl.STATIC_DRAW); return b; };
@@ -44,7 +45,7 @@
       for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
         const v = V[j * nu + i], a = V[j * nu + Math.max(0, i - 1)], b = V[j * nu + Math.min(nu - 1, i + 1)], c = V[Math.max(0, j - 1) * nu + i], d = V[Math.min(nv - 1, j + 1) * nu + i];
         let n = norm(cross([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [d[0] - c[0], d[1] - c[1], d[2] - c[2]])); if (n[2] < 0) n = n.map(q => -q);
-        const L = 0.45 + 0.65 * Math.max(0, dot(n, SUN)), t = tint(i, j, v);
+        const t = tint(i, j, v), sun = Math.max(0, dot(n, SUN)), L = t[3] ? 0.62 + 0.5 * sun : 0.45 + 0.65 * sun; // Luftbilder haben schon eigene Schatten
         pos.push(v[0] - origin[0], v[1] - origin[1], v[2] - origin[2]); col.push(t[0] * L, t[1] * L, t[2] * L, t[3] || 0);
         if (i < nu - 1 && j < nv - 1 && !(skip && skip(i, j))) { const k = j * nu + i; idx.push(k, k + 1, k + nu, k + 1, k + nu + 1, k + nu); }
       }
@@ -67,7 +68,7 @@
         if (i < 0 || j < 0 || i >= nx || j >= ny || u >= dug[k] || (u > sec.half + r && Math.abs(p.z - p.g) < 0.06)) continue;
         dug[k] = u; z[k] = u <= sec.half + r ? Math.min(p.z, g0[k] + 9) - 0.25 : p.z - 0.04;
       }
-      const was = origin;
+      const was = origin; size = Math.max(W, H); over = !!terrain.overview;
       // Nullpunkt bleibt die Geländemitte, damit die Umgebung beim Bearbeiten nicht neu gebaut werden muss
       const mid = [(x0 + x1) / 2, (y0 + y1) / 2, T.heightAt(terrain, (x0 + x1) / 2, (y0 + y1) / 2)];
       origin = [W / 2, H / 2, T.heightAt(terrain, W / 2, H / 2)];
@@ -94,7 +95,17 @@
           meshes.push(upload(gl.LINE_STRIP, pos, col), upload(gl.LINE_STRIP, pos.map((v, i) => i % 3 === 2 ? v + 0.06 : v), col));
         }
       }
-      if (!keepCam) { cam.t = mid.map((v, i) => v - origin[i]); cam.dist = Math.max(x1 - x0, y1 - y0) * 0.95; cam.pitch = terrain.overview ? 0.95 : 0.6; if (terrain.overview) cam.yaw = -Math.PI / 2; }
+      if (!keepCam) { cam.t = mid.map((v, i) => v - origin[i]); cam.dist = Math.max(x1 - x0, y1 - y0) * (d ? 0.8 : 0.62); cam.pitch = over ? 0.8 : 0.5; if (terrain.overview) cam.yaw = -Math.PI / 2; }
+    }
+    // Landschaft bis zum Horizont: grobes Gelände mit eigenem Bild, in der Mitte ausgespart. Abstand zum Hauptgelände in Metern.
+    function setBackdrop(b, terrain) {
+      if (scene2) { free(scene2); scene2 = null; } if (!b) return;
+      const T = root.Trail, t = b.terrain, dx = t.x0 % 1e6 - terrain.x0 % 1e6, dy = t.y0 - terrain.y0, W = (terrain.nx - 1) * terrain.cell, H = (terrain.ny - 1) * terrain.cell, c = t.cell, n = 1;
+      const keep = origin; origin = [W / 2, H / 2, T.heightAt(terrain, W / 2, H / 2)];
+      const X = i => dx + i * c * n, Y = j => dy + j * c * n, deep = (x, y) => x > c && y > c && x < W - c && y < H - c, inn = (x, y) => x > 0 && y > 0 && x < W && y < H;
+      scene2 = grid(t.nx, t.ny, (i, j) => { const x = X(i), y = Y(j); return [x, y, t.z[j * t.nx + i] - (inn(x, y) ? 3 : 0)]; }, () => [1.2, 1.2, 1.2, 1], (i, j) => deep(X(i), Y(j)) && deep(X(i + 1), Y(j + 1)));
+      scene2.uv = [origin[0] - dx, origin[1] - dy, 1 / ((t.nx - 1) * c), 1 / ((t.ny - 1) * c)]; scene2.size = (t.nx - 1) * c; origin = keep;
+      fillTex(texBack, b.canvas);
     }
     const xy = (d, s) => { const f = Math.max(0, Math.min(d.n - 1, s * 10)), i = Math.min(Math.floor(f), d.n - 2), u = f - i; return [d.x[i] + (d.x[i + 1] - d.x[i]) * u, d.y[i] + (d.y[i + 1] - d.y[i]) * u]; };
 
@@ -103,20 +114,27 @@
       const w = canvas.width, h = canvas.height; if (!w || !h) return;
       gl.viewport(0, 0, w, h); gl.clearColor(0.8, 0.88, 0.93, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       const cp = Math.cos(cam.pitch), back = pov ? norm(pov.eye.map((v, i) => v - pov.target[i])) : [cp * Math.cos(cam.yaw), cp * Math.sin(cam.yaw), Math.sin(cam.pitch)], eye = pov ? pov.eye.map((v, i) => v - origin[i]) : cam.t.map((v, i) => v + back[i] * cam.dist);
-      const rt = norm(cross([0, 0, 1], back)), up = cross(back, rt), n = pov ? 0.15 : Math.max(0.2, cam.dist / 200), f = pov ? 2500 : cam.dist * 6 + 400, q = 1 / Math.tan(0.42), as = Math.max(1, h / w);
+      const rt = norm(cross([0, 0, 1], back)), up = cross(back, rt), n = pov ? 0.15 : Math.max(0.2, cam.dist / 200), f = scene2 ? 30000 : pov ? 2500 : cam.dist * 6 + 400, q = 1 / Math.tan(0.42), as = Math.max(1, h / w);
       const proj = [q * h / w * as, 0, 0, 0, 0, q * as, 0, 0, 0, 0, (f + n) / (n - f), -1, 0, 0, 2 * f * n / (n - f), 0].map((v, i) => i === 5 ? q : i === 0 ? q * h / w : v);
       mat = mul(proj, [rt[0], up[0], back[0], 0, rt[1], up[1], back[1], 0, rt[2], up[2], back[2], 0, -dot(rt, eye), -dot(up, eye), -dot(back, eye), 1]);
       look = { eye, rt, up, back, q, as: h / w };
-      gl.uniformMatrix4fv(M, false, new Float32Array(mat)); gl.uniform4fv(Q, uv);
-      const all = outer ? [...meshes, outer] : meshes.slice();
-      if (rider && !pov) { dyn && free(dyn); dyn = upload(gl.POINTS, [rider[0] - origin[0], rider[1] - origin[1], rider[2] + 0.5 - origin[2]], [1, 1, 1, 0]); all.push(dyn); }
+      gl.uniformMatrix4fv(M, false, new Float32Array(mat)); gl.uniform4fv(Q, uv); gl.uniform1f(Z, 15 * (canvas.width / canvas.clientWidth || 1)); gl.uniform2f(F, ...(over ? [size * 0.9, size * 1.5] : scene2 ? [cam.dist + scene2.size * 0.18, cam.dist + scene2.size * 0.48] : [1e6, 2e6]));
+      const all = outer ? [...meshes, outer] : meshes.slice(); if (scene2) all.unshift(scene2);
+      if (rider && !pov) { dyn && free(dyn); dyn = upload(gl.POINTS, [rider[0] - origin[0], rider[1] - origin[1], rider[2] + 0.5 - origin[2]], [1, 1, 1, -1]); all.push(dyn); }
       marks.forEach(free); marks = [];
       const loc = p => [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]], rep = (n, c) => Array.from({ length: n }, () => c).flat();
       if (extra.line) marks.push(upload(gl.LINE_STRIP, extra.line.flatMap(loc), rep(extra.line.length, [0.83, 0, 0.42, 0])));
-      if (extra.points && extra.points.length) marks.push(upload(gl.POINTS, extra.points.flatMap(loc), extra.points.flatMap((_, i) => i ? [1, 1, 1, 0] : [0.1, 0.07, 0.05, 0])));
+      // Strecke als Band, das aus der Ferne breiter wird und sichtbar bleibt
+      if (extra.route && cam.dist > 60) {
+        const w = Math.max(0.9, cam.dist * 0.0035), pos = [], col = [], r = extra.route;
+        r.forEach((p, i) => { const a = r[Math.max(0, i - 1)], b = r[Math.min(r.length - 1, i + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / l * w, ny = (b[0] - a[0]) / l * w; for (const s of [1, -1]) { pos.push(...loc([p[0] + nx * s, p[1] + ny * s, p[2] + w * 0.8])); col.push(...p[3], 0); } });
+        const m = upload(gl.TRIANGLE_STRIP, pos, col); m.deep = true; marks.push(m);
+      }
+      if (extra.points && extra.points.length) marks.push(upload(gl.POINTS, extra.points.flatMap(loc), extra.points.flatMap((_, i) => i ? [1, 1, 1, -1] : [0.83, 0, 0.42, -1])));
       all.push(...marks);
       for (const o of all) {
-        gl[marks.includes(o) ? 'disable' : 'enable'](gl.DEPTH_TEST); // Punkte bleiben auch hinter Kuppen greifbar
+        if (scene2) { gl.bindTexture(gl.TEXTURE_2D, o === scene2 ? texBack : tex); gl.uniform4fv(Q, o === scene2 ? scene2.uv : uv); } else gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl[marks.includes(o) && !o.deep ? 'disable' : 'enable'](gl.DEPTH_TEST); // Punkte bleiben auch hinter Kuppen greifbar
         gl.bindBuffer(gl.ARRAY_BUFFER, o.p); gl.vertexAttribPointer(P, 3, gl.FLOAT, false, 0, 0);
         gl.bindBuffer(gl.ARRAY_BUFFER, o.c); gl.vertexAttribPointer(C, 4, gl.FLOAT, false, 0, 0);
         if (o.i) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, o.i); gl.drawElements(o.mode, o.n, gl.UNSIGNED_INT, 0); } else gl.drawArrays(o.mode, 0, o.n);
@@ -140,7 +158,7 @@
     }
     const pan = (dx, dy) => { const k = cam.dist / canvas.clientHeight, c = Math.cos(cam.yaw), s = Math.sin(cam.yaw); cam.t[0] += (s * dx - c * dy) * k; cam.t[1] += (-c * dx - s * dy) * k; };
     const focus = (x, y, z, dist, yaw) => { cam.t = [x - origin[0], y - origin[1], z - origin[2]]; cam.dist = dist; cam.pitch = 0.32; if (yaw != null) cam.yaw = yaw; };
-    return { setMap, setScene, render, pick, project, pan, focus, cam };
+    return { setMap, setBackdrop, setScene, render, pick, project, pan, focus, cam };
   }
   root.View3D = { create };
 })(window);
